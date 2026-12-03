@@ -191,6 +191,48 @@ export default function App() {
   const [showStudioDrawer, setShowStudioDrawer] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
 
+  // Mức cỡ chữ: 'normal' (Vừa), 'large' (Lớn - TV/Điện thoại, mặc định), 'xlarge' (Rất lớn - TV lớp học)
+  const [fontScale, setFontScale] = useState(() => localStorage.getItem('toan_hinh_font_scale') || 'large');
+  const changeFontScale = useCallback((nextScale) => {
+    setFontScale(nextScale);
+    localStorage.setItem('toan_hinh_font_scale', nextScale);
+  }, []);
+
+  const scaleClasses = useMemo(() => {
+    if (fontScale === 'normal') {
+      return {
+        topRowHeight: 'lg:h-[162px] xl:h-[175px]',
+        sectionHeader: 'text-xs sm:text-[13px]',
+        problemBody: 'text-[14.5px] sm:text-[15.5px] leading-relaxed',
+        gtklBody: 'text-[14px] sm:text-[15px] leading-relaxed',
+        solutionBody: 'text-[15px] sm:text-[16px] leading-relaxed',
+        subtitleText: 'text-[14px] sm:text-[15.5px] leading-snug',
+        controlText: 'text-xs sm:text-[13px]'
+      };
+    }
+    if (fontScale === 'xlarge') {
+      return {
+        topRowHeight: 'lg:h-[215px] xl:h-[235px]',
+        sectionHeader: 'text-sm sm:text-[15.5px]',
+        problemBody: 'text-[18px] sm:text-[20px] leading-relaxed',
+        gtklBody: 'text-[17px] sm:text-[19px] leading-relaxed',
+        solutionBody: 'text-[18.5px] sm:text-[21px] leading-relaxed',
+        subtitleText: 'text-[17px] sm:text-[19px] leading-snug',
+        controlText: 'text-sm sm:text-[15px]'
+      };
+    }
+    // Mặc định 'large': Chuẩn rõ nét trên cả Tivi lớp học và Điện thoại
+    return {
+      topRowHeight: 'lg:h-[190px] xl:h-[208px]',
+      sectionHeader: 'text-[13px] sm:text-sm',
+      problemBody: 'text-[16px] sm:text-[18px] leading-relaxed',
+      gtklBody: 'text-[15.5px] sm:text-[17px] leading-relaxed',
+      solutionBody: 'text-[16.5px] sm:text-[18.5px] leading-relaxed',
+      subtitleText: 'text-[15.5px] sm:text-[17px] leading-snug',
+      controlText: 'text-[13px] sm:text-sm'
+    };
+  }, [fontScale]);
+
   const [apiKey, setApiKey] = useState(() => localStorage.getItem(API_KEY_STORAGE) || '');
   const [ghConfig, setGhConfig] = useState(() => loadSavedGithubConfig());
   const [ghTestStatus, setGhTestStatus] = useState('');
@@ -708,21 +750,61 @@ export default function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            {/* Bộ chọn cỡ chữ nhanh cho Tivi & Điện thoại */}
+            <div
+              className="flex items-center rounded-lg border border-slate-700 bg-slate-800/90 p-0.5 text-xs"
+              title="Điều chỉnh cỡ chữ hiển thị trên Tivi / Điện thoại"
+            >
+              <button
+                type="button"
+                onClick={() => changeFontScale('normal')}
+                className={`rounded-md px-2 py-1 font-semibold transition ${
+                  fontScale === 'normal'
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                A-
+              </button>
+              <button
+                type="button"
+                onClick={() => changeFontScale('large')}
+                className={`rounded-md px-2.5 py-1 font-bold transition ${
+                  fontScale === 'large'
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                A (TV)
+              </button>
+              <button
+                type="button"
+                onClick={() => changeFontScale('xlarge')}
+                className={`rounded-md px-2 py-1 font-bold transition ${
+                  fontScale === 'xlarge'
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                A+
+              </button>
+            </div>
+
             <button
               type="button"
               onClick={() => setShowCatalogModal(true)}
-              className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/90 px-2.5 py-1.5 text-xs font-medium text-slate-100 transition hover:border-emerald-500/50 hover:bg-slate-800"
+              className={`flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/90 px-2.5 py-1.5 font-medium text-slate-100 transition hover:border-emerald-500/50 hover:bg-slate-800 ${scaleClasses.controlText}`}
             >
-              <BookOpen className="h-3.5 w-3.5 text-emerald-400" />
+              <BookOpen className="h-4 w-4 text-emerald-400" />
               <span>Bài mẫu ({catalog.length})</span>
             </button>
 
             <button
               type="button"
               onClick={() => zipInputRef.current?.click()}
-              className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/90 px-2.5 py-1.5 text-xs font-medium text-slate-100 transition hover:border-sky-500/50 hover:bg-slate-800"
+              className={`flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/90 px-2.5 py-1.5 font-medium text-slate-100 transition hover:border-sky-500/50 hover:bg-slate-800 ${scaleClasses.controlText}`}
             >
-              <FolderArchive className="h-3.5 w-3.5 text-sky-400" />
+              <FolderArchive className="h-4 w-4 text-sky-400" />
               <span>Tải gói bài (.zip)</span>
             </button>
             <input
@@ -736,9 +818,9 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowStudioDrawer(true)}
-              className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-500"
+              className={`flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white shadow-sm transition hover:bg-indigo-500 ${scaleClasses.controlText}`}
             >
-              <Sparkles className="h-3.5 w-3.5" />
+              <Sparkles className="h-4 w-4" />
               <span>Soạn bài / AI</span>
             </button>
 
@@ -759,33 +841,33 @@ export default function App() {
           Hàng 2: [ Hình vẽ ] | [ Lời giải ] */}
       <main className="mx-auto flex w-full max-w-[1680px] flex-1 flex-col gap-2.5 p-2.5 sm:px-4 lg:min-h-0">
         {/* HÀNG 1: ĐỀ BÀI | GT - KL */}
-        <div className="grid shrink-0 grid-cols-1 gap-2.5 lg:h-[148px] xl:h-[160px] lg:grid-cols-2">
+        <div className={`grid shrink-0 grid-cols-1 gap-2.5 ${scaleClasses.topRowHeight} lg:grid-cols-2`}>
           {/* Ô 1: Đề bài */}
-          <section className="flex min-h-[100px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow">
-            <div className="flex shrink-0 items-center justify-between border-b border-slate-800/90 bg-slate-900/70 px-3 py-1.5">
-              <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-sky-400">
-                <FileText className="h-3.5 w-3.5" />
+          <section className="flex min-h-[120px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow">
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-800/90 bg-slate-900/70 px-3.5 py-1.5">
+              <div className={`flex items-center gap-1.5 font-bold uppercase tracking-wide text-sky-400 ${scaleClasses.sectionHeader}`}>
+                <FileText className="h-4 w-4" />
                 <span>Đề bài</span>
               </div>
-              <span className="text-[11px] font-medium text-slate-400 line-clamp-1">
+              <span className="text-xs font-medium text-slate-300 line-clamp-1">
                 {lesson.title}
               </span>
             </div>
-            <div className="flex-1 overflow-y-auto px-3 py-2 text-xs leading-relaxed text-slate-200 sm:text-[13px]">
+            <div className={`flex-1 overflow-y-auto px-3.5 py-2.5 text-slate-100 ${scaleClasses.problemBody}`}>
               <MathText text={lesson.problemText} blockEquations={false} />
             </div>
           </section>
 
           {/* Ô 2: GT - KL */}
-          <section className="flex min-h-[100px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow">
-            <div className="flex shrink-0 items-center gap-1.5 border-b border-slate-800/90 bg-slate-900/70 px-3 py-1.5 text-xs font-bold uppercase tracking-wide text-emerald-400">
-              <Scale className="h-3.5 w-3.5" />
+          <section className="flex min-h-[120px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow">
+            <div className={`flex shrink-0 items-center gap-1.5 border-b border-slate-800/90 bg-slate-900/70 px-3.5 py-1.5 font-bold uppercase tracking-wide text-emerald-400 ${scaleClasses.sectionHeader}`}>
+              <Scale className="h-4 w-4" />
               <span>GT - KL</span>
             </div>
-            <div className="grid flex-1 grid-cols-1 gap-2 overflow-y-auto px-3 py-2 text-xs sm:grid-cols-2">
-              <div className="border-b border-slate-800/70 pb-1.5 sm:border-b-0 sm:border-r sm:pb-0 sm:pr-2.5">
+            <div className={`grid flex-1 grid-cols-1 gap-2.5 overflow-y-auto px-3.5 py-2.5 sm:grid-cols-2 ${scaleClasses.gtklBody}`}>
+              <div className="border-b border-slate-800/70 pb-1.5 sm:border-b-0 sm:border-r sm:pb-0 sm:pr-3">
                 <div className="font-bold text-sky-400">Giả thiết (GT):</div>
-                <ul className="mt-0.5 list-disc space-y-0.5 pl-4 text-slate-200">
+                <ul className="mt-1 list-disc space-y-1 pl-5 text-slate-100">
                   {(lesson.given || []).map((g, idx) => (
                     <li key={idx}>
                       <MathText text={g} blockEquations={false} />
@@ -795,7 +877,7 @@ export default function App() {
               </div>
               <div className="sm:pl-1">
                 <div className="font-bold text-emerald-400">Kết luận (KL):</div>
-                <ul className="mt-0.5 list-disc space-y-0.5 pl-4 text-slate-200">
+                <ul className="mt-1 list-disc space-y-1 pl-5 text-slate-100">
                   {(lesson.prove || []).map((p, idx) => (
                     <li key={idx}>
                       <MathText text={p} blockEquations={false} />
@@ -808,9 +890,9 @@ export default function App() {
         </div>
 
         {/* HÀNG 2: HÌNH VẼ | LỜI GIẢI */}
-        <div className="grid min-h-[360px] flex-1 grid-cols-1 gap-2.5 lg:min-h-0 lg:grid-cols-2">
+        <div className="grid min-h-[380px] flex-1 grid-cols-1 gap-2.5 lg:min-h-0 lg:grid-cols-2">
           {/* Ô 3: Hình vẽ (luôn hiển thị cố định trọn vẹn hình) */}
-          <section className="flex min-h-[300px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow lg:min-h-0">
+          <section className="flex min-h-[320px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow lg:min-h-0">
             <GeometryCanvas
               geometry={lesson.geometry}
               mode={mode}
@@ -821,18 +903,18 @@ export default function App() {
             />
           </section>
 
-          {/* Ô 4: Lời giải (gọn giãn dòng, bỏ đánh số đầu dòng, công thức dài xuống dòng riêng, tự động cuộn) */}
-          <section className="flex min-h-[300px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow lg:min-h-0">
-            <div className="flex shrink-0 items-center justify-between border-b border-slate-800/90 bg-slate-900/70 px-3 py-1.5">
+          {/* Ô 4: Lời giải (to rõ chuẩn Tivi & Điện thoại, tự động cuộn) */}
+          <section className="flex min-h-[320px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow lg:min-h-0">
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-800/90 bg-slate-900/70 px-3.5 py-1.5">
               <div className="flex items-center gap-1.5">
-                <ListChecks className="h-3.5 w-3.5 text-emerald-400" />
-                <h2 className="text-xs font-bold uppercase tracking-wide text-white">
+                <ListChecks className="h-4 w-4 text-emerald-400" />
+                <h2 className={`font-bold uppercase tracking-wide text-white ${scaleClasses.sectionHeader}`}>
                   Lời giải chi tiết
                 </h2>
               </div>
 
               <div className="flex items-center gap-2">
-                <span className="text-[11px] font-medium text-slate-400">
+                <span className="text-xs font-semibold text-slate-300">
                   {showAllSolution
                     ? `${totalSolveSteps} / ${totalSolveSteps}`
                     : `${mode === 'solve' ? Math.max(0, solveStepIdx + 1) : 0} / ${totalSolveSteps}`}
@@ -850,9 +932,9 @@ export default function App() {
                       }
                     }
                   }}
-                  className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-200 transition hover:bg-slate-700"
+                  className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-semibold text-slate-100 transition hover:bg-slate-700"
                 >
-                  <Eye className="h-3 w-3 text-emerald-400" />
+                  <Eye className="h-3.5 w-3.5 text-emerald-400" />
                   <span>{showAllSolution ? 'Theo từng bước' : 'Hiện tất cả'}</span>
                 </button>
               </div>
@@ -860,14 +942,14 @@ export default function App() {
 
             <div
               ref={solutionScrollRef}
-              className="flex-1 space-y-1 overflow-y-auto px-3 py-2"
+              className="flex-1 space-y-2 overflow-y-auto px-3.5 py-2.5"
             >
               {visibleSolutionSteps.length === 0 ? (
                 <div className="flex h-full min-h-[180px] flex-col items-center justify-center rounded-lg border border-dashed border-slate-800 p-4 text-center">
-                  <p className="text-xs font-medium text-slate-300">
+                  <p className={`font-semibold text-slate-200 ${scaleClasses.solutionBody}`}>
                     Đang ở giai đoạn dựng hình từng bước
                   </p>
-                  <p className="mt-1 max-w-md text-[11px] text-slate-400">
+                  <p className="mt-1.5 max-w-lg text-sm text-slate-400">
                     Bấm "Tự động giảng" để xem dựng hình và lời giải xuất hiện đồng bộ, hoặc bấm "Hiện tất cả" để xem ngay toàn bộ lời giải.
                   </p>
                 </div>
@@ -884,13 +966,13 @@ export default function App() {
                         setSolveStepIdx(idx);
                         jumpToGlobalStep(totalDrawSteps + idx);
                       }}
-                      className={`cursor-pointer rounded-lg border px-2.5 py-1.5 transition ${
+                      className={`cursor-pointer rounded-lg border px-3 py-2 transition ${
                         isActive
-                          ? 'border-emerald-500/70 bg-emerald-950/35 text-white shadow-sm'
-                          : 'border-transparent bg-slate-900/50 text-slate-200 hover:border-slate-700/80 hover:bg-slate-900'
+                          ? 'border-emerald-500/80 bg-emerald-950/45 text-white shadow-sm'
+                          : 'border-transparent bg-slate-900/60 text-slate-100 hover:border-slate-700/80 hover:bg-slate-900'
                       }`}
                     >
-                      <div className="min-w-0 text-xs sm:text-[13px]">
+                      <div className={`min-w-0 ${scaleClasses.solutionBody}`}>
                         <MathText text={step.lineText} blockEquations={true} />
                       </div>
                     </div>
@@ -903,25 +985,25 @@ export default function App() {
       </main>
 
       {/* Cụm điều khiển cố định phía dưới gồm 3 phần theo đúng bố cục yêu cầu:
-          1. Lời thuyết minh
+          1. Lời thuyết minh (hiển thị tối đa 2 dòng to rõ trên TV & Điện thoại)
           2. Thanh tiến trình (hỗ trợ bấm & kéo tua mượt mà, không nhảy về đầu)
           3. Nút "Tự động giảng", Tốc độ, loa, ... Nút "Tải video" */}
       <footer className="shrink-0 border-t border-slate-800 bg-[#0f172a] px-3 py-2 sm:px-4">
         <div className="mx-auto flex max-w-[1680px] flex-col gap-1.5">
           {/* 1. Lời thuyết minh */}
-          <div className="flex items-center gap-2 rounded-lg border border-slate-800/90 bg-slate-950/75 px-3 py-1.5">
-            <MessageSquareQuote className="h-4 w-4 shrink-0 text-sky-400" />
-            <span className="shrink-0 text-[11px] font-bold uppercase tracking-wider text-sky-400">
+          <div className="flex items-start gap-2 rounded-lg border border-slate-800/90 bg-slate-950/80 px-3.5 py-2">
+            <MessageSquareQuote className="mt-0.5 h-5 w-5 shrink-0 text-sky-400" />
+            <span className="mt-0.5 shrink-0 text-xs font-bold uppercase tracking-wider text-sky-400 sm:text-[13px]">
               Lời thuyết minh:
             </span>
-            <p className="min-w-0 flex-1 truncate text-xs text-slate-100" title={activeSubtitleText}>
+            <p className={`min-w-0 flex-1 line-clamp-2 text-slate-50 ${scaleClasses.subtitleText}`} title={activeSubtitleText}>
               {activeSubtitleText}
             </p>
           </div>
 
           {/* 2. Thanh tiến trình (bấm hoặc kéo trượt để tua chính xác) */}
           <div className="flex items-center gap-3">
-            <span className="shrink-0 font-mono text-[11px] text-slate-400">
+            <span className="shrink-0 font-mono text-xs font-semibold text-slate-300">
               {resolvedAudioUrl && audioDurationSec > 0
                 ? formatTimeMMSS(audioCurrentSec)
                 : `Bước ${currentGlobalStep + 1}`}
@@ -959,13 +1041,13 @@ export default function App() {
               {/* Nút kéo tua tròn hiển thị khi rê chuột hoặc đang kéo */}
               <span
                 style={{ left: `${progressPercent}%` }}
-                className={`pointer-events-none absolute h-3.5 w-3.5 -translate-x-1/2 rounded-full border-2 border-white bg-emerald-400 shadow transition-opacity ${
+                className={`pointer-events-none absolute h-4 w-4 -translate-x-1/2 rounded-full border-2 border-white bg-emerald-400 shadow transition-opacity ${
                   isScrubbing ? 'scale-110 opacity-100' : 'opacity-0 group-hover:opacity-100'
                 }`}
               />
             </div>
 
-            <span className="shrink-0 font-mono text-[11px] text-slate-400">
+            <span className="shrink-0 font-mono text-xs font-semibold text-slate-300">
               {resolvedAudioUrl && audioDurationSec > 0
                 ? formatTimeMMSS(audioDurationSec)
                 : `${totalTimelineSteps} bước`}
@@ -979,9 +1061,9 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleReset}
-                className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-700"
+                className={`flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 font-medium text-slate-200 transition hover:bg-slate-700 ${scaleClasses.controlText}`}
               >
-                <RotateCcw className="h-3.5 w-3.5" />
+                <RotateCcw className="h-4 w-4" />
                 <span>Vẽ lại</span>
               </button>
 
@@ -995,7 +1077,7 @@ export default function App() {
                 <ChevronLeft className="h-4 w-4" />
               </button>
 
-              <span className="px-1 text-xs font-semibold text-slate-300">
+              <span className={`px-1 font-semibold text-slate-200 ${scaleClasses.controlText}`}>
                 Bước {currentGlobalStep + 1}/{totalTimelineSteps}
               </span>
 
@@ -1015,14 +1097,14 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleTogglePlay}
-                className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-1.5 text-xs font-bold text-white shadow transition hover:bg-emerald-500"
+                className={`flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-1.5 font-bold text-white shadow transition hover:bg-emerald-500 ${scaleClasses.controlText}`}
               >
-                {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
                 <span>{isPlaying ? 'Tạm dừng' : 'Tự động giảng'}</span>
               </button>
 
-              <div className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2 py-1 text-xs text-slate-200">
-                <span className="text-[11px] text-slate-400">Tốc độ:</span>
+              <div className={`flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-slate-200 ${scaleClasses.controlText}`}>
+                <span className="text-slate-400">Tốc độ:</span>
                 <select
                   value={playbackRate}
                   onChange={(e) => setPlaybackRate(Number(e.target.value))}
@@ -1035,7 +1117,7 @@ export default function App() {
                 </select>
               </div>
 
-              <div className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-2 py-1">
+              <div className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5">
                 <button
                   type="button"
                   onClick={() => setIsMuted((m) => !m)}
@@ -1070,13 +1152,13 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleExportVideo}
-                className={`flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold shadow transition ${
+                className={`flex items-center gap-1.5 rounded-xl px-4 py-1.5 font-semibold shadow transition ${scaleClasses.controlText} ${
                   isExportingVideo
                     ? 'border border-amber-500/60 bg-amber-950/60 text-amber-200 hover:bg-amber-900/60'
                     : 'border border-sky-500/50 bg-sky-600/20 text-sky-200 hover:bg-sky-600/35 hover:text-white'
                 }`}
               >
-                <Video className="h-3.5 w-3.5 text-sky-400" />
+                <Video className="h-4 w-4 text-sky-400" />
                 <span>
                   {isExportingVideo
                     ? `Đang xuất video (${videoProgressPct}%) • Bấm để hủy`

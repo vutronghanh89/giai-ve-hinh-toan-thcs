@@ -3,8 +3,8 @@
 @tailwind utilities;
 
 ::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
@@ -20,7 +20,7 @@
   background: #475569;
 }
 
-/* Tối ưu hiển thị công thức toán KaTeX gọn gàng, xuống dòng đúng khung */
+/* Tối ưu hiển thị công thức toán KaTeX to rõ cho TV & điện thoại, xuống dòng đúng khung */
 .math-text-block {
   white-space: normal;
   word-wrap: break-word;
@@ -28,8 +28,8 @@
 }
 
 .math-text-block .katex {
-  font-size: 1.03em;
-  line-height: 1.42;
+  font-size: 1.05em;
+  line-height: 1.48;
   color: inherit;
 }
 
@@ -39,13 +39,13 @@
 }
 
 .math-text-block .katex-display {
-  margin: 0.2rem 0;
+  margin: 0.25rem 0;
   overflow-x: auto;
   overflow-y: hidden;
 }
 
 .math-line {
-  margin-bottom: 0.2rem;
+  margin-bottom: 0.28rem;
   white-space: normal;
   word-break: normal;
   overflow-wrap: break-word;
@@ -56,7 +56,7 @@
 }
 
 .math-eq-line .katex .mfrac {
-  margin: 0.08em 0.08em;
+  margin: 0.1em 0.08em;
 }
 
 .math-atomic {
