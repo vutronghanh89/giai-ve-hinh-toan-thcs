@@ -425,13 +425,30 @@ export function computeGeometryBounds(geometry, includeLabels = true) {
   };
 
   points.forEach((pt) => {
-    includeXY(pt.x, pt.y, 12);
+    if (!pt.hideDot) {
+      includeXY(pt.x, pt.y, 12);
+    }
     if (includeLabels && pt.label) {
-      const lx = pt.x + (pt.dx || 0);
-      const ly = pt.y + (pt.dy || -14);
-      includeXY(lx, ly, 16);
+      const hasCustomDy = pt.dy !== undefined && pt.dy !== null;
+      const lx = pt.x + (Number(pt.dx) || 0);
+      const ly = pt.y + (hasCustomDy ? Number(pt.dy) : -14);
+      const halfW = pt.isText ? Math.min(190, String(pt.label).length * 4.5 + 14) : 16;
+      includeXY(lx - halfW, ly, 10);
+      includeXY(lx + halfW, ly, 10);
     }
   });
+
+  if (geometry?.algebraTable) {
+    const tbl = geometry.algebraTable;
+    const tx = Number(tbl.x ?? -185);
+    const ty = Number(tbl.y ?? -130);
+    const tw = Number(tbl.width ?? 370);
+    const rowH = Number(tbl.rowHeight ?? 36);
+    const totalRows = (Array.isArray(tbl.headers) && tbl.headers.length > 0 ? 1 : 0) + (Array.isArray(tbl.rows) ? tbl.rows.length : 0);
+    const th = Number(tbl.height ?? Math.max(40, totalRows * rowH));
+    includeXY(tx, ty, 8);
+    includeXY(tx + tw, ty + th, 8);
+  }
 
   segments.forEach((seg) => {
     const p1 = pointMap.get(seg.from);
@@ -918,21 +935,197 @@ export function renderGeometryScene(
     }
 
     if (showLabels && pt.label) {
+      const hasCustomDy = pt.dy !== undefined && pt.dy !== null;
       const lx = pt.x + (Number(pt.dx) || 0);
-      const ly = pt.y + (Number(pt.dy) || -16);
+      const ly = pt.y + (hasCustomDy ? Number(pt.dy) : -16);
       ctx.save();
-      ctx.font = `700 ${(17.5 * labelFontScale).toFixed(1)}px Inter, system-ui, sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.lineJoin = 'round';
-      ctx.lineWidth = 4;
-      ctx.strokeStyle = 'rgba(9, 15, 29, 0.94)';
-      ctx.strokeText(pt.label, lx, ly);
-      ctx.fillStyle = isHl ? COLOR_MAP.emerald : '#f8fafc';
-      ctx.fillText(pt.label, lx, ly);
+      if (pt.isText || pt.noOutline) {
+        const fSize = (Number(pt.fontSize) || 13.5) * labelFontScale;
+        const fWeight = pt.fontWeight || (isHl ? '600' : '500');
+        ctx.font = `${fWeight} ${fSize.toFixed(1)}px Inter, system-ui, -apple-system, sans-serif`;
+        ctx.textAlign = pt.align || 'center';
+        ctx.textBaseline = 'middle';
+        if (pt.bgPill) {
+          const metrics = ctx.measureText(pt.label);
+          const pillW = metrics.width + 18;
+          const pillH = fSize + 10;
+          ctx.fillStyle = isHl ? 'rgba(16, 185, 129, 0.16)' : 'rgba(15, 23, 42, 0.78)';
+          ctx.strokeStyle = isHl ? 'rgba(52, 211, 153, 0.55)' : 'rgba(71, 85, 105, 0.55)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.roundRect(lx - pillW / 2, ly - pillH / 2, pillW, pillH, 6);
+          ctx.fill();
+          ctx.stroke();
+        }
+        ctx.fillStyle = isHl
+          ? COLOR_MAP.emerald
+          : COLOR_MAP[pt.color] || pt.color || '#e2e8f0';
+        ctx.fillText(pt.label, lx, ly);
+      } else {
+        ctx.font = `700 ${(17.5 * labelFontScale).toFixed(1)}px Inter, system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = 'rgba(9, 15, 29, 0.94)';
+        ctx.strokeText(pt.label, lx, ly);
+        ctx.fillStyle = isHl ? COLOR_MAP.emerald : '#f8fafc';
+        ctx.fillText(pt.label, lx, ly);
+      }
       ctx.restore();
     }
   });
+
+  // 5b. Vẽ bảng phân tích đại lượng Đại số mượt mà (nếu có geometry.algebraTable)
+  if (geometry?.algebraTable) {
+    const tbl = geometry.algebraTable;
+    const tx = Number(tbl.x ?? -185);
+    const ty = Number(tbl.y ?? -130);
+    const tw = Number(tbl.width ?? 370);
+    const headers = Array.isArray(tbl.headers) ? tbl.headers : [];
+    const rows = Array.isArray(tbl.rows) ? tbl.rows : [];
+    const hasHeader = headers.length > 0;
+    const colCount = Math.max(
+      headers.length,
+      rows.reduce((m, r) => Math.max(m, Array.isArray(r?.cells) ? r.cells.length : Array.isArray(r) ? r.length : 0), 0),
+      1
+    );
+
+    const rawRatios = Array.isArray(tbl.colWidths) && tbl.colWidths.length === colCount
+      ? tbl.colWidths.map(Number)
+      : Array(colCount).fill(1);
+    const ratioSum = rawRatios.reduce((a, b) => a + b, 0) || 1;
+    const colPx = rawRatios.map((r) => (r / ratioSum) * tw);
+    const colX = [tx];
+    for (let c = 0; c < colCount; c++) {
+      colX.push(colX[c] + colPx[c]);
+    }
+
+    const rowH = Number(tbl.rowHeight ?? 36);
+    const totalRows = (hasHeader ? 1 : 0) + rows.length;
+    const th = totalRows * rowH;
+    const radius = 8;
+
+    ctx.save();
+    // Nền bảng kính tối bo góc mềm mại
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+    ctx.beginPath();
+    ctx.roundRect(tx, ty, tw, th, radius);
+    ctx.fill();
+
+    // Nền hàng tiêu đề nổi nhẹ
+    if (hasHeader) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(tx, ty, tw, rowH, [radius, radius, 0, 0]);
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Tô sáng ô hoặc hàng đang được nhấn mạnh ở bước hiện tại
+    const hlCells = new Set([
+      ...(activeStepConfig?.highlightCells || []).map(String),
+      ...(activeStepConfig?.highlightPoints || []).map(String)
+    ]);
+
+    const drawCellText = (text, cx, cy, maxW, isHeader, isCellHl, customColor) => {
+      if (text === null || text === undefined || text === '') return;
+      const str = String(text);
+      const baseFont = (isHeader ? 12.8 : 13.0) * labelFontScale;
+      const weight = isHeader ? '600' : isCellHl ? '600' : '500';
+      ctx.font = `${weight} ${baseFont.toFixed(1)}px Inter, system-ui, -apple-system, sans-serif`;
+      const avail = Math.max(24, maxW - 12);
+      const measured = ctx.measureText(str).width;
+      if (measured > avail) {
+        const shrunk = Math.max(9.5, baseFont * (avail / measured));
+        ctx.font = `${weight} ${shrunk.toFixed(1)}px Inter, system-ui, -apple-system, sans-serif`;
+      }
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = isCellHl
+        ? '#34d399'
+        : isHeader
+        ? '#7dd3fc'
+        : COLOR_MAP[customColor] || customColor || '#f1f5f9';
+      ctx.fillText(str, cx, cy);
+    };
+
+    let curY = ty;
+    if (hasHeader) {
+      for (let c = 0; c < colCount; c++) {
+        const cx = (colX[c] + colX[c + 1]) / 2;
+        const cy = curY + rowH / 2;
+        const isCellHl = hlCells.has(`H_${c}`);
+        if (isCellHl) {
+          ctx.fillStyle = 'rgba(52, 211, 153, 0.18)';
+          ctx.fillRect(colX[c] + 1, curY + 1, colPx[c] - 2, rowH - 2);
+        }
+        drawCellText(headers[c], cx, cy, colPx[c], true, isCellHl);
+      }
+      curY += rowH;
+    }
+
+    rows.forEach((rowObj, rIdx) => {
+      const cells = Array.isArray(rowObj) ? rowObj : Array.isArray(rowObj?.cells) ? rowObj.cells : [];
+      const rowStep = Number(rowObj?.drawStep ?? 0);
+      if (rowStep > maxDrawStep) {
+        curY += rowH;
+        return;
+      }
+      const isRowHl = hlCells.has(`R_${rIdx}`) || hlCells.has(String(rowObj?.id || ''));
+      if (isRowHl) {
+        ctx.fillStyle = 'rgba(52, 211, 153, 0.12)';
+        ctx.fillRect(tx + 1, curY + 1, tw - 2, rowH - 2);
+      }
+
+      for (let c = 0; c < colCount; c++) {
+        const cellItem = cells[c];
+        const cellObj = cellItem && typeof cellItem === 'object' ? cellItem : { text: cellItem };
+        const cellStep = Number(cellObj.drawStep ?? rowStep);
+        if (cellStep > maxDrawStep) continue;
+
+        const cellId = cellObj.id || `C_${rIdx}_${c}`;
+        const isCellHl = isRowHl || hlCells.has(cellId) || (mode === 'draw' && cellStep === activeDrawStep && cellStep > 0);
+        if (isCellHl) {
+          ctx.fillStyle = 'rgba(52, 211, 153, 0.16)';
+          ctx.fillRect(colX[c] + 1, curY + 1, colPx[c] - 2, rowH - 2);
+        }
+
+        const cx = (colX[c] + colX[c + 1]) / 2;
+        const cy = curY + rowH / 2;
+        drawCellText(cellObj.text, cx, cy, colPx[c], false, isCellHl, cellObj.color);
+      }
+      curY += rowH;
+    });
+
+    // Đường kẻ chia hàng & cột mảnh, sắc nét (1px)
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+    ctx.lineWidth = 1;
+    for (let r = 1; r < totalRows; r++) {
+      const yLine = ty + r * rowH;
+      ctx.beginPath();
+      ctx.moveTo(tx, yLine);
+      ctx.lineTo(tx + tw, yLine);
+      ctx.stroke();
+    }
+    for (let c = 1; c < colCount; c++) {
+      const xLine = colX[c];
+      ctx.beginPath();
+      ctx.moveTo(xLine, ty);
+      ctx.lineTo(xLine, ty + th);
+      ctx.stroke();
+    }
+
+    // Viền ngoài bo góc
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.roundRect(tx, ty, tw, th, radius);
+    ctx.stroke();
+
+    ctx.restore();
+  }
 
   // 6. Vẽ dụng cụ hình học trên cùng để không bị nét vẽ che khuất
   if (mode === 'draw' && activeToolConfig) {
