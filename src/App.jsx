@@ -245,52 +245,55 @@ export default function App() {
     localStorage.setItem('toan_hinh_panel_fonts', JSON.stringify(preset));
   }, []);
 
-  // Tỷ lệ chia kích thước các ô theo cả 2 hướng (Ngang & Dọc) — kéo thả tự do
+  // Tỷ lệ chia kích thước các ô theo cả 2 hướng (Ngang & Dọc độc lập từng cột) — kéo thả tự do
   const [layoutSplits, setLayoutSplits] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem('toan_hinh_layout_splits') || 'null');
       if (saved && typeof saved === 'object') {
+        const fallbackCol = Number(saved.centerColPct ?? saved.topColPct ?? 50) || 50;
+        const fallbackLeftRow = Number(saved.leftRowPct ?? saved.topRowPct ?? 31) || 31;
+        const fallbackRightRow = Number(saved.rightRowPct ?? saved.topRowPct ?? 31) || 31;
         return {
-          topRowPct: Math.min(82, Math.max(14, Number(saved.topRowPct) || 31)),
-          topColPct: Math.min(82, Math.max(18, Number(saved.topColPct) || 50)),
-          bottomColPct: Math.min(82, Math.max(18, Number(saved.bottomColPct) || 50))
+          centerColPct: Math.min(80, Math.max(20, fallbackCol)),
+          leftRowPct: Math.min(85, Math.max(12, fallbackLeftRow)),
+          rightRowPct: Math.min(85, Math.max(12, fallbackRightRow))
         };
       }
     } catch {
       // ignore
     }
-    return { topRowPct: 31, topColPct: 50, bottomColPct: 50 };
+    return { centerColPct: 50, leftRowPct: 31, rightRowPct: 31 };
   });
 
   const mainGridRef = useRef(null);
-  const topRowRef = useRef(null);
-  const bottomRowRef = useRef(null);
-  const [activeSplitter, setActiveSplitter] = useState(null); // 'row' | 'topCol' | 'bottomCol' | null
+  const leftColRef = useRef(null);
+  const rightColRef = useRef(null);
+  const [activeSplitter, setActiveSplitter] = useState(null); // 'centerCol' | 'leftRow' | 'rightRow' | null
 
   useEffect(() => {
     if (!activeSplitter) return;
 
     const handlePointerMove = (e) => {
-      if (activeSplitter === 'row' && mainGridRef.current) {
+      if (activeSplitter === 'centerCol' && mainGridRef.current) {
         const rect = mainGridRef.current.getBoundingClientRect();
-        if (rect.height > 120) {
+        if (rect.width > 240) {
+          const pct = ((e.clientX - rect.left) / rect.width) * 100;
+          const clamped = Math.min(80, Math.max(20, +pct.toFixed(1)));
+          setLayoutSplits((prev) => ({ ...prev, centerColPct: clamped }));
+        }
+      } else if (activeSplitter === 'leftRow' && leftColRef.current) {
+        const rect = leftColRef.current.getBoundingClientRect();
+        if (rect.height > 140) {
           const pct = ((e.clientY - rect.top) / rect.height) * 100;
-          const clamped = Math.min(82, Math.max(14, +pct.toFixed(1)));
-          setLayoutSplits((prev) => ({ ...prev, topRowPct: clamped }));
+          const clamped = Math.min(85, Math.max(12, +pct.toFixed(1)));
+          setLayoutSplits((prev) => ({ ...prev, leftRowPct: clamped }));
         }
-      } else if (activeSplitter === 'topCol' && topRowRef.current) {
-        const rect = topRowRef.current.getBoundingClientRect();
-        if (rect.width > 200) {
-          const pct = ((e.clientX - rect.left) / rect.width) * 100;
-          const clamped = Math.min(82, Math.max(18, +pct.toFixed(1)));
-          setLayoutSplits((prev) => ({ ...prev, topColPct: clamped }));
-        }
-      } else if (activeSplitter === 'bottomCol' && bottomRowRef.current) {
-        const rect = bottomRowRef.current.getBoundingClientRect();
-        if (rect.width > 200) {
-          const pct = ((e.clientX - rect.left) / rect.width) * 100;
-          const clamped = Math.min(82, Math.max(18, +pct.toFixed(1)));
-          setLayoutSplits((prev) => ({ ...prev, bottomColPct: clamped }));
+      } else if (activeSplitter === 'rightRow' && rightColRef.current) {
+        const rect = rightColRef.current.getBoundingClientRect();
+        if (rect.height > 140) {
+          const pct = ((e.clientY - rect.top) / rect.height) * 100;
+          const clamped = Math.min(85, Math.max(12, +pct.toFixed(1)));
+          setLayoutSplits((prev) => ({ ...prev, rightRowPct: clamped }));
         }
       }
     };
@@ -353,9 +356,9 @@ export default function App() {
   const isLayoutCustomized = useMemo(() => {
     const anyHidden = !Object.values(visiblePanels).every(Boolean);
     const splitChanged =
-      Math.abs(layoutSplits.topRowPct - 31) > 0.5 ||
-      Math.abs(layoutSplits.topColPct - 50) > 0.5 ||
-      Math.abs(layoutSplits.bottomColPct - 50) > 0.5;
+      Math.abs(layoutSplits.centerColPct - 50) > 0.5 ||
+      Math.abs(layoutSplits.leftRowPct - 31) > 0.5 ||
+      Math.abs(layoutSplits.rightRowPct - 31) > 0.5;
     return Boolean(maximizedPanel) || anyHidden || splitChanged;
   }, [visiblePanels, layoutSplits, maximizedPanel]);
 
@@ -367,7 +370,7 @@ export default function App() {
       solution: true
     });
     setMaximizedPanel(null);
-    const defaultSplits = { topRowPct: 31, topColPct: 50, bottomColPct: 50 };
+    const defaultSplits = { centerColPct: 50, leftRowPct: 31, rightRowPct: 31 };
     setLayoutSplits(defaultSplits);
     localStorage.setItem('toan_hinh_layout_splits', JSON.stringify(defaultSplits));
   }, []);
@@ -1309,34 +1312,34 @@ export default function App() {
           </section>
         )}
 
-        {/* Chế độ lưới đa ô co giãn 2 chiều (kéo ngang & dọc tự do) */}
+        {/* Chế độ lưới đa ô co giãn 2 chiều (kéo ngang & dọc độc lập từng cột) */}
         {!maximizedPanel && (
-          <div className="flex flex-1 flex-col gap-1.5 lg:min-h-0 lg:gap-0">
-            {/* HÀNG 1: ĐỀ BÀI | THANH KÉO NGANG | GT - KL */}
-            {(visiblePanels.problem || visiblePanels.gtkl) && (
+          <div className="flex flex-1 flex-col gap-1.5 lg:min-h-0 lg:flex-row lg:gap-0">
+            {/* CỘT TRÁI: ĐỀ BÀI | THANH KÉO DỌC | HÌNH VẼ */}
+            {(visiblePanels.problem || visiblePanels.canvas) && (
               <div
-                ref={topRowRef}
+                ref={leftColRef}
                 style={
-                  visiblePanels.canvas || visiblePanels.solution
-                    ? { '--top-row-h': `${layoutSplits.topRowPct}%` }
+                  visiblePanels.gtkl || visiblePanels.solution
+                    ? { '--center-col-w': `${layoutSplits.centerColPct}%` }
                     : undefined
                 }
-                className={`flex flex-col gap-1.5 lg:flex-row lg:gap-0 ${
-                  visiblePanels.canvas || visiblePanels.solution
-                    ? 'lg:h-[var(--top-row-h)] lg:shrink-0'
-                    : 'min-h-[320px] flex-1 lg:min-h-0'
+                className={`flex flex-col gap-1.5 lg:min-h-0 lg:gap-0 ${
+                  visiblePanels.gtkl || visiblePanels.solution
+                    ? 'lg:w-[var(--center-col-w)] lg:shrink-0'
+                    : 'flex-1'
                 }`}
               >
                 {/* Ô 1: Đề bài */}
                 {visiblePanels.problem && (
                   <section
                     style={
-                      visiblePanels.gtkl
-                        ? { '--top-left-w': `${layoutSplits.topColPct}%` }
+                      visiblePanels.canvas
+                        ? { '--left-row-h': `${layoutSplits.leftRowPct}%` }
                         : undefined
                     }
                     className={`flex min-h-[110px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow lg:min-h-0 ${
-                      visiblePanels.gtkl ? 'lg:w-[var(--top-left-w)] lg:shrink-0' : 'flex-1'
+                      visiblePanels.canvas ? 'lg:h-[var(--left-row-h)] lg:shrink-0' : 'flex-1'
                     }`}
                   >
                     <div className="flex shrink-0 items-center justify-between gap-1 border-b border-slate-800/90 bg-slate-900/70 px-2.5 py-1">
@@ -1389,42 +1392,112 @@ export default function App() {
                   </section>
                 )}
 
-                {/* Thanh kéo thay đổi bề ngang giữa Đề bài và GT - KL */}
-                {visiblePanels.problem && visiblePanels.gtkl && (
+                {/* Thanh kéo thay đổi chiều cao riêng giữa Đề bài và Hình vẽ */}
+                {visiblePanels.problem && visiblePanels.canvas && (
                   <div
                     role="separator"
-                    aria-orientation="vertical"
+                    aria-orientation="horizontal"
                     onPointerDown={(e) => {
                       e.preventDefault();
-                      setActiveSplitter('topCol');
+                      setActiveSplitter('leftRow');
                     }}
                     onDoubleClick={() =>
                       setLayoutSplits((prev) => {
-                        const next = { ...prev, topColPct: 50 };
+                        const next = { ...prev, leftRowPct: 31 };
                         localStorage.setItem('toan_hinh_layout_splits', JSON.stringify(next));
                         return next;
                       })
                     }
-                    title="Kéo trái/phải để phóng to/thu nhỏ Đề bài hoặc GT - KL (nháy đúp để chia đều 50/50)"
-                    className={`group hidden w-2.5 shrink-0 cursor-col-resize touch-none items-center justify-center lg:flex ${
-                      activeSplitter === 'topCol' ? 'bg-sky-500/20' : ''
+                    title="Kéo lên/xuống để thay đổi chiều cao riêng giữa Đề bài và Hình vẽ (nháy đúp để đặt lại)"
+                    className={`group hidden h-2.5 shrink-0 cursor-row-resize touch-none items-center justify-center lg:flex ${
+                      activeSplitter === 'leftRow' ? 'bg-sky-500/20' : ''
                     }`}
                   >
                     <div
-                      className={`flex h-10 w-1.5 items-center justify-center rounded-full transition ${
-                        activeSplitter === 'topCol'
+                      className={`flex h-1.5 w-12 items-center justify-center rounded-full transition ${
+                        activeSplitter === 'leftRow'
                           ? 'bg-sky-400 text-slate-950'
                           : 'bg-slate-800 text-slate-500 group-hover:bg-sky-500/70 group-hover:text-white'
                       }`}
                     >
-                      <GripVertical className="h-3 w-3" />
+                      <GripHorizontal className="h-3 w-3" />
                     </div>
                   </div>
                 )}
 
+                {/* Ô 3: Hình vẽ */}
+                {visiblePanels.canvas && (
+                  <section className="flex min-h-[280px] min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow lg:min-h-0">
+                    <GeometryCanvas
+                      geometry={lesson.geometry}
+                      mode={mode}
+                      activeDrawStep={drawStepIdx}
+                      activeSolveStep={solveStepIdx}
+                      activeStepConfig={activeStepConfig}
+                      drawProgress={drawProgress}
+                      isMaximized={false}
+                      onToggleMaximize={() => togglePanelMaximize('canvas')}
+                      onHidePanel={() => hideSinglePanel('canvas')}
+                      labelFontScale={panelFontSizes.canvasLabel}
+                      onDecreaseLabelScale={() => updatePanelFont('canvasLabel', -0.1)}
+                      onIncreaseLabelScale={() => updatePanelFont('canvasLabel', 0.1)}
+                    />
+                  </section>
+                )}
+              </div>
+            )}
+
+            {/* Thanh kéo thay đổi bề ngang giữa Cột trái (Đề bài + Hình vẽ) và Cột phải (GT - KL + Lời giải) */}
+            {(visiblePanels.problem || visiblePanels.canvas) && (visiblePanels.gtkl || visiblePanels.solution) && (
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  setActiveSplitter('centerCol');
+                }}
+                onDoubleClick={() =>
+                  setLayoutSplits((prev) => {
+                    const next = { ...prev, centerColPct: 50 };
+                    localStorage.setItem('toan_hinh_layout_splits', JSON.stringify(next));
+                    return next;
+                  })
+                }
+                title="Kéo trái/phải để phóng to/thu nhỏ Cột trái (Đề bài + Hình vẽ) hoặc Cột phải (GT - KL + Lời giải) — nháy đúp để chia đều 50/50"
+                className={`group hidden w-2.5 shrink-0 cursor-col-resize touch-none items-center justify-center lg:flex ${
+                  activeSplitter === 'centerCol' ? 'bg-amber-500/20' : ''
+                }`}
+              >
+                <div
+                  className={`flex h-12 w-1.5 items-center justify-center rounded-full transition ${
+                    activeSplitter === 'centerCol'
+                      ? 'bg-amber-400 text-slate-950'
+                      : 'bg-slate-800 text-slate-500 group-hover:bg-amber-500/70 group-hover:text-white'
+                  }`}
+                >
+                  <GripVertical className="h-3 w-3" />
+                </div>
+              </div>
+            )}
+
+            {/* CỘT PHẢI: GT - KL | THANH KÉO DỌC | LỜI GIẢI */}
+            {(visiblePanels.gtkl || visiblePanels.solution) && (
+              <div
+                ref={rightColRef}
+                className="flex min-h-[320px] min-w-0 flex-1 flex-col gap-1.5 lg:min-h-0 lg:gap-0"
+              >
                 {/* Ô 2: GT - KL */}
                 {visiblePanels.gtkl && (
-                  <section className="flex min-h-[110px] min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow lg:min-h-0">
+                  <section
+                    style={
+                      visiblePanels.solution
+                        ? { '--right-row-h': `${layoutSplits.rightRowPct}%` }
+                        : undefined
+                    }
+                    className={`flex min-h-[110px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow lg:min-h-0 ${
+                      visiblePanels.solution ? 'lg:h-[var(--right-row-h)] lg:shrink-0' : 'flex-1'
+                    }`}
+                  >
                     <div className="flex shrink-0 items-center justify-between gap-1 border-b border-slate-800/90 bg-slate-900/70 px-2.5 py-1">
                       <div className={`flex items-center gap-1.5 font-bold uppercase tracking-wide text-emerald-400 ${scaleClasses.sectionHeader}`}>
                         <Scale className="h-3.5 w-3.5 shrink-0" />
@@ -1493,106 +1566,36 @@ export default function App() {
                     </div>
                   </section>
                 )}
-              </div>
-            )}
 
-            {/* Thanh kéo thay đổi chiều cao giữa Hàng trên (Đề/GT-KL) và Hàng dưới (Hình/Lời giải) */}
-            {(visiblePanels.problem || visiblePanels.gtkl) && (visiblePanels.canvas || visiblePanels.solution) && (
-              <div
-                role="separator"
-                aria-orientation="horizontal"
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  setActiveSplitter('row');
-                }}
-                onDoubleClick={() =>
-                  setLayoutSplits((prev) => {
-                    const next = { ...prev, topRowPct: 31 };
-                    localStorage.setItem('toan_hinh_layout_splits', JSON.stringify(next));
-                    return next;
-                  })
-                }
-                title="Kéo lên/xuống để phóng to/thu nhỏ chiều cao hàng trên và hàng dưới (nháy đúp để đặt lại)"
-                className={`group hidden h-2.5 shrink-0 cursor-row-resize touch-none items-center justify-center lg:flex ${
-                  activeSplitter === 'row' ? 'bg-emerald-500/20' : ''
-                }`}
-              >
-                <div
-                  className={`flex h-1.5 w-12 items-center justify-center rounded-full transition ${
-                    activeSplitter === 'row'
-                      ? 'bg-emerald-400 text-slate-950'
-                      : 'bg-slate-800 text-slate-500 group-hover:bg-emerald-500/70 group-hover:text-white'
-                  }`}
-                >
-                  <GripHorizontal className="h-3 w-3" />
-                </div>
-              </div>
-            )}
-
-            {/* HÀNG 2: HÌNH VẼ | THANH KÉO NGANG | LỜI GIẢI */}
-            {(visiblePanels.canvas || visiblePanels.solution) && (
-              <div
-                ref={bottomRowRef}
-                className="flex min-h-[320px] flex-1 flex-col gap-1.5 lg:min-h-0 lg:flex-row lg:gap-0"
-              >
-                {/* Ô 3: Hình vẽ */}
-                {visiblePanels.canvas && (
-                  <section
-                    style={
-                      visiblePanels.solution
-                        ? { '--bottom-left-w': `${layoutSplits.bottomColPct}%` }
-                        : undefined
-                    }
-                    className={`flex min-h-[280px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow lg:min-h-0 ${
-                      visiblePanels.solution ? 'lg:w-[var(--bottom-left-w)] lg:shrink-0' : 'flex-1'
-                    }`}
-                  >
-                    <GeometryCanvas
-                      geometry={lesson.geometry}
-                      mode={mode}
-                      activeDrawStep={drawStepIdx}
-                      activeSolveStep={solveStepIdx}
-                      activeStepConfig={activeStepConfig}
-                      drawProgress={drawProgress}
-                      isMaximized={false}
-                      onToggleMaximize={() => togglePanelMaximize('canvas')}
-                      onHidePanel={() => hideSinglePanel('canvas')}
-                      labelFontScale={panelFontSizes.canvasLabel}
-                      onDecreaseLabelScale={() => updatePanelFont('canvasLabel', -0.1)}
-                      onIncreaseLabelScale={() => updatePanelFont('canvasLabel', 0.1)}
-                    />
-                  </section>
-                )}
-
-                {/* Thanh kéo thay đổi bề ngang giữa Hình vẽ và Lời giải */}
-                {visiblePanels.canvas && visiblePanels.solution && (
+                {/* Thanh kéo thay đổi chiều cao riêng giữa GT - KL và Lời giải */}
+                {visiblePanels.gtkl && visiblePanels.solution && (
                   <div
                     role="separator"
-                    aria-orientation="vertical"
+                    aria-orientation="horizontal"
                     onPointerDown={(e) => {
                       e.preventDefault();
-                      setActiveSplitter('bottomCol');
+                      setActiveSplitter('rightRow');
                     }}
                     onDoubleClick={() =>
                       setLayoutSplits((prev) => {
-                        const next = { ...prev, bottomColPct: 50 };
+                        const next = { ...prev, rightRowPct: 31 };
                         localStorage.setItem('toan_hinh_layout_splits', JSON.stringify(next));
                         return next;
                       })
                     }
-                    title="Kéo trái/phải để phóng to/thu nhỏ Hình vẽ hoặc Lời giải (nháy đúp để chia đều 50/50)"
-                    className={`group hidden w-2.5 shrink-0 cursor-col-resize touch-none items-center justify-center lg:flex ${
-                      activeSplitter === 'bottomCol' ? 'bg-amber-500/20' : ''
+                    title="Kéo lên/xuống để thay đổi chiều cao riêng giữa GT - KL và Lời giải (nháy đúp để đặt lại)"
+                    className={`group hidden h-2.5 shrink-0 cursor-row-resize touch-none items-center justify-center lg:flex ${
+                      activeSplitter === 'rightRow' ? 'bg-emerald-500/20' : ''
                     }`}
                   >
                     <div
-                      className={`flex h-10 w-1.5 items-center justify-center rounded-full transition ${
-                        activeSplitter === 'bottomCol'
-                          ? 'bg-amber-400 text-slate-950'
-                          : 'bg-slate-800 text-slate-500 group-hover:bg-amber-500/70 group-hover:text-white'
+                      className={`flex h-1.5 w-12 items-center justify-center rounded-full transition ${
+                        activeSplitter === 'rightRow'
+                          ? 'bg-emerald-400 text-slate-950'
+                          : 'bg-slate-800 text-slate-500 group-hover:bg-emerald-500/70 group-hover:text-white'
                       }`}
                     >
-                      <GripVertical className="h-3 w-3" />
+                      <GripHorizontal className="h-3 w-3" />
                     </div>
                   </div>
                 )}
