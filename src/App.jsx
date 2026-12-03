@@ -22,7 +22,9 @@ import {
   Maximize2,
   Minimize2,
   EyeOff,
-  LayoutGrid
+  LayoutGrid,
+  GripVertical,
+  GripHorizontal
 } from 'lucide-react';
 import GeometryCanvas from './components/GeometryCanvas.jsx';
 import DraftStudioDrawer from './components/DraftStudioDrawer.jsx';
@@ -195,14 +197,123 @@ export default function App() {
   const [showStudioDrawer, setShowStudioDrawer] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
 
-  // Mức cỡ chữ: 'normal' (Vừa), 'large' (Lớn - TV/Điện thoại, mặc định), 'xlarge' (Rất lớn - TV lớp học)
+  // Mức cỡ chữ tổng quát: 'normal' (Vừa), 'large' (TV/Điện thoại), 'xlarge' (Rất lớn)
   const [fontScale, setFontScale] = useState(() => localStorage.getItem('toan_hinh_font_scale') || 'large');
+
+  // Cỡ chữ độc lập cho từng ô (px cho văn bản, hệ số cho nhãn hình vẽ)
+  const [panelFontSizes, setPanelFontSizes] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('toan_hinh_panel_fonts') || 'null');
+      if (saved && typeof saved === 'object') {
+        return {
+          problem: Number(saved.problem) || 17,
+          gtkl: Number(saved.gtkl) || 16.5,
+          solution: Number(saved.solution) || 17.5,
+          canvasLabel: Number(saved.canvasLabel) || 1
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return { problem: 17, gtkl: 16.5, solution: 17.5, canvasLabel: 1 };
+  });
+
+  const updatePanelFont = useCallback((panelKey, delta) => {
+    setPanelFontSizes((prev) => {
+      let nextVal;
+      if (panelKey === 'canvasLabel') {
+        nextVal = Math.min(1.8, Math.max(0.7, +(prev.canvasLabel + delta).toFixed(2)));
+      } else {
+        nextVal = Math.min(34, Math.max(12, +(prev[panelKey] + delta).toFixed(1)));
+      }
+      const next = { ...prev, [panelKey]: nextVal };
+      localStorage.setItem('toan_hinh_panel_fonts', JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
   const changeFontScale = useCallback((nextScale) => {
     setFontScale(nextScale);
     localStorage.setItem('toan_hinh_font_scale', nextScale);
+    const preset =
+      nextScale === 'normal'
+        ? { problem: 15, gtkl: 14.5, solution: 15.5, canvasLabel: 0.9 }
+        : nextScale === 'xlarge'
+        ? { problem: 20, gtkl: 19, solution: 21, canvasLabel: 1.25 }
+        : { problem: 17, gtkl: 16.5, solution: 17.5, canvasLabel: 1 };
+    setPanelFontSizes(preset);
+    localStorage.setItem('toan_hinh_panel_fonts', JSON.stringify(preset));
   }, []);
 
-  // Quản lý Bật/Tắt & Phóng to/Thu nhỏ chủ động cho 4 ô: Đề bài, GT - KL, Hình vẽ, Lời giải
+  // Tỷ lệ chia kích thước các ô theo cả 2 hướng (Ngang & Dọc) — kéo thả tự do
+  const [layoutSplits, setLayoutSplits] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('toan_hinh_layout_splits') || 'null');
+      if (saved && typeof saved === 'object') {
+        return {
+          topRowPct: Math.min(82, Math.max(14, Number(saved.topRowPct) || 31)),
+          topColPct: Math.min(82, Math.max(18, Number(saved.topColPct) || 50)),
+          bottomColPct: Math.min(82, Math.max(18, Number(saved.bottomColPct) || 50))
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return { topRowPct: 31, topColPct: 50, bottomColPct: 50 };
+  });
+
+  const mainGridRef = useRef(null);
+  const topRowRef = useRef(null);
+  const bottomRowRef = useRef(null);
+  const [activeSplitter, setActiveSplitter] = useState(null); // 'row' | 'topCol' | 'bottomCol' | null
+
+  useEffect(() => {
+    if (!activeSplitter) return;
+
+    const handlePointerMove = (e) => {
+      if (activeSplitter === 'row' && mainGridRef.current) {
+        const rect = mainGridRef.current.getBoundingClientRect();
+        if (rect.height > 120) {
+          const pct = ((e.clientY - rect.top) / rect.height) * 100;
+          const clamped = Math.min(82, Math.max(14, +pct.toFixed(1)));
+          setLayoutSplits((prev) => ({ ...prev, topRowPct: clamped }));
+        }
+      } else if (activeSplitter === 'topCol' && topRowRef.current) {
+        const rect = topRowRef.current.getBoundingClientRect();
+        if (rect.width > 200) {
+          const pct = ((e.clientX - rect.left) / rect.width) * 100;
+          const clamped = Math.min(82, Math.max(18, +pct.toFixed(1)));
+          setLayoutSplits((prev) => ({ ...prev, topColPct: clamped }));
+        }
+      } else if (activeSplitter === 'bottomCol' && bottomRowRef.current) {
+        const rect = bottomRowRef.current.getBoundingClientRect();
+        if (rect.width > 200) {
+          const pct = ((e.clientX - rect.left) / rect.width) * 100;
+          const clamped = Math.min(82, Math.max(18, +pct.toFixed(1)));
+          setLayoutSplits((prev) => ({ ...prev, bottomColPct: clamped }));
+        }
+      }
+    };
+
+    const handlePointerUp = () => {
+      setActiveSplitter(null);
+      setLayoutSplits((latest) => {
+        localStorage.setItem('toan_hinh_layout_splits', JSON.stringify(latest));
+        return latest;
+      });
+    };
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+    };
+  }, [activeSplitter]);
+
+  // Quản lý Bật/Tắt & Phóng to toàn khung cho 4 ô: Đề bài, GT - KL, Hình vẽ, Lời giải
   const [visiblePanels, setVisiblePanels] = useState({
     problem: true,
     gtkl: true,
@@ -239,6 +350,15 @@ export default function App() {
     setMaximizedPanel((cur) => (cur === panelKey ? null : panelKey));
   }, []);
 
+  const isLayoutCustomized = useMemo(() => {
+    const anyHidden = !Object.values(visiblePanels).every(Boolean);
+    const splitChanged =
+      Math.abs(layoutSplits.topRowPct - 31) > 0.5 ||
+      Math.abs(layoutSplits.topColPct - 50) > 0.5 ||
+      Math.abs(layoutSplits.bottomColPct - 50) > 0.5;
+    return Boolean(maximizedPanel) || anyHidden || splitChanged;
+  }, [visiblePanels, layoutSplits, maximizedPanel]);
+
   const resetAllPanels = useCallback(() => {
     setVisiblePanels({
       problem: true,
@@ -247,6 +367,9 @@ export default function App() {
       solution: true
     });
     setMaximizedPanel(null);
+    const defaultSplits = { topRowPct: 31, topColPct: 50, bottomColPct: 50 };
+    setLayoutSplits(defaultSplits);
+    localStorage.setItem('toan_hinh_layout_splits', JSON.stringify(defaultSplits));
   }, []);
 
   useEffect(() => {
@@ -262,35 +385,22 @@ export default function App() {
   const scaleClasses = useMemo(() => {
     if (fontScale === 'normal') {
       return {
-        topRowHeight: 'lg:h-[162px] xl:h-[175px]',
-        sectionHeader: 'text-xs sm:text-[13px]',
-        problemBody: 'text-[14.5px] sm:text-[15.5px] leading-relaxed',
-        gtklBody: 'text-[14px] sm:text-[15px] leading-relaxed',
-        solutionBody: 'text-[15px] sm:text-[16px] leading-relaxed',
-        subtitleText: 'text-[14px] sm:text-[15.5px] leading-snug',
-        controlText: 'text-xs sm:text-[13px]'
+        sectionHeader: 'text-xs',
+        subtitleText: 'text-[13px] sm:text-[14px] leading-snug',
+        controlText: 'text-xs'
       };
     }
     if (fontScale === 'xlarge') {
       return {
-        topRowHeight: 'lg:h-[215px] xl:h-[235px]',
-        sectionHeader: 'text-sm sm:text-[15.5px]',
-        problemBody: 'text-[18px] sm:text-[20px] leading-relaxed',
-        gtklBody: 'text-[17px] sm:text-[19px] leading-relaxed',
-        solutionBody: 'text-[18.5px] sm:text-[21px] leading-relaxed',
-        subtitleText: 'text-[17px] sm:text-[19px] leading-snug',
-        controlText: 'text-sm sm:text-[15px]'
+        sectionHeader: 'text-xs sm:text-[13.5px]',
+        subtitleText: 'text-[14.5px] sm:text-[16px] leading-snug',
+        controlText: 'text-xs sm:text-[13px]'
       };
     }
-    // Mặc định 'large': Chuẩn rõ nét trên cả Tivi lớp học và Điện thoại
     return {
-      topRowHeight: 'lg:h-[190px] xl:h-[208px]',
-      sectionHeader: 'text-[13px] sm:text-sm',
-      problemBody: 'text-[16px] sm:text-[18px] leading-relaxed',
-      gtklBody: 'text-[15.5px] sm:text-[17px] leading-relaxed',
-      solutionBody: 'text-[16.5px] sm:text-[18.5px] leading-relaxed',
-      subtitleText: 'text-[15.5px] sm:text-[17px] leading-snug',
-      controlText: 'text-[13px] sm:text-sm'
+      sectionHeader: 'text-xs sm:text-[13px]',
+      subtitleText: 'text-[13.5px] sm:text-[15px] leading-snug',
+      controlText: 'text-xs'
     };
   }, [fontScale]);
 
@@ -810,7 +920,40 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {/* Nút con mắt khôi phục nhanh các ô đang ẩn (chỉ hiện khi có ô bị ẩn, không tốn thêm dòng) */}
+            {[
+              { key: 'problem', label: 'Đề' },
+              { key: 'gtkl', label: 'GT-KL' },
+              { key: 'canvas', label: 'Hình' },
+              { key: 'solution', label: 'Lời giải' }
+            ]
+              .filter((item) => !visiblePanels[item.key])
+              .map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => togglePanelVisibility(item.key)}
+                  title={`Bấm để hiện lại ô ${item.label}`}
+                  className="flex items-center gap-1 rounded-lg border border-amber-500/60 bg-amber-500/15 px-2 py-1 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25"
+                >
+                  <EyeOff className="h-3.5 w-3.5 text-amber-400" />
+                  <span>{item.label}</span>
+                </button>
+              ))}
+
+            {isLayoutCustomized && (
+              <button
+                type="button"
+                onClick={resetAllPanels}
+                title="Hiện đủ 4 ô & đặt lại tỷ lệ chia khung mặc định"
+                className="flex items-center gap-1 rounded-lg border border-emerald-500/50 bg-emerald-500/15 px-2 py-1 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25"
+              >
+                <LayoutGrid className="h-3.5 w-3.5 text-emerald-400" />
+                <span className="hidden sm:inline">4 ô chuẩn</span>
+              </button>
+            )}
+
             {/* Bộ chọn cỡ chữ nhanh cho Tivi & Điện thoại */}
             <div
               className="flex items-center rounded-lg border border-slate-700 bg-slate-800/90 p-0.5 text-xs"
@@ -897,88 +1040,45 @@ export default function App() {
         </div>
       </header>
 
-      {/* Khung chính 4 ô linh hoạt (Bật/Tắt từng ô, Phóng to toàn khung / Thu nhỏ):
-          Hàng 1: [ Đề bài ] | [ GT - KL ]
-          Hàng 2: [ Hình vẽ ] | [ Lời giải ] */}
-      <main className="mx-auto flex w-full max-w-[1680px] flex-1 flex-col gap-2 p-2 sm:px-4 lg:min-h-0">
-        {/* Thanh điều khiển hiển thị 4 ô nhanh cho Tivi & Điện thoại */}
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 rounded-xl border border-slate-800/90 bg-[#0f172a]/90 px-2.5 py-1.5">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="mr-1 hidden text-xs font-semibold text-slate-400 sm:inline">
-              Hiển thị khung:
-            </span>
-            {[
-              { key: 'problem', label: 'Đề bài', activeColor: 'border-sky-500/60 bg-sky-500/15 text-sky-300' },
-              { key: 'gtkl', label: 'GT - KL', activeColor: 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300' },
-              { key: 'canvas', label: 'Hình vẽ', activeColor: 'border-amber-500/60 bg-amber-500/15 text-amber-300' },
-              { key: 'solution', label: 'Lời giải', activeColor: 'border-indigo-500/60 bg-indigo-500/15 text-indigo-300' }
-            ].map((item) => {
-              const isOn = maximizedPanel ? maximizedPanel === item.key : visiblePanels[item.key];
-              return (
-                <button
-                  key={item.key}
-                  type="button"
-                  onClick={() => {
-                    if (maximizedPanel && maximizedPanel !== item.key) {
-                      setMaximizedPanel(item.key);
-                      setVisiblePanels((prev) => ({ ...prev, [item.key]: true }));
-                    } else {
-                      togglePanelVisibility(item.key);
-                    }
-                  }}
-                  title={isOn ? `Đang bật ô ${item.label} (bấm để ẩn)` : `Đang ẩn ô ${item.label} (bấm để hiện)`}
-                  className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
-                    isOn
-                      ? item.activeColor
-                      : 'border-slate-800 bg-slate-900/70 text-slate-400 hover:border-slate-700 hover:text-slate-200'
-                  }`}
-                >
-                  {isOn ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            {maximizedPanel && (
-              <button
-                type="button"
-                onClick={() => setMaximizedPanel(null)}
-                className="flex items-center gap-1 rounded-lg border border-amber-500/60 bg-amber-500/20 px-2.5 py-1 text-xs font-bold text-amber-200 transition hover:bg-amber-500/30"
-              >
-                <Minimize2 className="h-3.5 w-3.5" />
-                <span>Thu nhỏ về chia ô</span>
-              </button>
-            )}
-
-            {(maximizedPanel || !Object.values(visiblePanels).every(Boolean)) && (
-              <button
-                type="button"
-                onClick={resetAllPanels}
-                className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-semibold text-slate-200 transition hover:bg-slate-700"
-              >
-                <LayoutGrid className="h-3.5 w-3.5 text-emerald-400" />
-                <span>Hiện đủ 4 ô</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Nếu đang phóng to toàn khung 1 ô bất kỳ */}
+      {/* Khung chính 4 ô linh hoạt 2 chiều (kéo giãn ngang/dọc tự do, chỉnh cỡ chữ riêng từng ô, nút mắt ẩn/hiện ngay trên mỗi ô) */}
+      <main
+        ref={mainGridRef}
+        className={`mx-auto flex w-full max-w-[1680px] flex-1 flex-col p-1.5 sm:px-3 sm:py-1.5 lg:min-h-0 ${
+          activeSplitter ? 'select-none' : ''
+        }`}
+      >
+        {/* Chế độ phóng to toàn khung 1 ô bất kỳ */}
         {maximizedPanel === 'problem' && (
           <section className="flex min-h-[340px] flex-1 flex-col overflow-hidden rounded-xl border border-sky-500/50 bg-[#0f172a] shadow-lg lg:min-h-0">
-            <div className="flex shrink-0 items-center justify-between border-b border-slate-800/90 bg-slate-900/80 px-3.5 py-2">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800/90 bg-slate-900/80 px-3 py-1">
               <div className={`flex items-center gap-1.5 font-bold uppercase tracking-wide text-sky-400 ${scaleClasses.sectionHeader}`}>
-                <FileText className="h-4 w-4" />
+                <FileText className="h-3.5 w-3.5" />
                 <span>Đề bài (Phóng to)</span>
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => updatePanelFont('problem', -1.5)}
+                  title="Thu nhỏ cỡ chữ ô Đề bài"
+                  className="rounded px-1.5 py-0.5 text-[11px] font-bold text-slate-200 transition hover:bg-slate-800"
+                >
+                  A-
+                </button>
+                <span className="font-mono text-[11px] text-slate-400">{Math.round(panelFontSizes.problem)}px</span>
+                <button
+                  type="button"
+                  onClick={() => updatePanelFont('problem', 1.5)}
+                  title="Phóng to cỡ chữ ô Đề bài"
+                  className="rounded px-1.5 py-0.5 text-[11px] font-bold text-slate-200 transition hover:bg-slate-800"
+                >
+                  A+
+                </button>
+                <div className="mx-0.5 h-3.5 w-px bg-slate-700" />
                 <button
                   type="button"
                   onClick={() => togglePanelMaximize('problem')}
                   title="Thu nhỏ về bố cục chia ô"
-                  className="flex items-center gap-1 rounded-md border border-amber-500/50 bg-amber-500/20 px-2 py-1 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/30"
+                  className="flex items-center gap-1 rounded border border-amber-500/50 bg-amber-500/20 px-2 py-0.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/30"
                 >
                   <Minimize2 className="h-3.5 w-3.5" />
                   <span>Thu nhỏ</span>
@@ -987,13 +1087,16 @@ export default function App() {
                   type="button"
                   onClick={() => hideSinglePanel('problem')}
                   title="Ẩn ô Đề bài"
-                  className="rounded-md p-1 text-slate-300 transition hover:bg-rose-500/20 hover:text-rose-300"
+                  className="rounded p-1 text-sky-300 transition hover:bg-slate-800 hover:text-white"
                 >
-                  <X className="h-4 w-4" />
+                  <Eye className="h-3.5 w-3.5" />
                 </button>
               </div>
             </div>
-            <div className={`flex-1 overflow-y-auto px-5 py-4 text-slate-50 ${scaleClasses.problemBody}`}>
+            <div
+              style={{ fontSize: `${panelFontSizes.problem}px`, lineHeight: 1.55 }}
+              className="flex-1 overflow-y-auto px-4 py-3 text-slate-50"
+            >
               <MathText text={lesson.problemText} blockEquations={false} />
             </div>
           </section>
@@ -1001,17 +1104,35 @@ export default function App() {
 
         {maximizedPanel === 'gtkl' && (
           <section className="flex min-h-[340px] flex-1 flex-col overflow-hidden rounded-xl border border-emerald-500/50 bg-[#0f172a] shadow-lg lg:min-h-0">
-            <div className="flex shrink-0 items-center justify-between border-b border-slate-800/90 bg-slate-900/80 px-3.5 py-2">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800/90 bg-slate-900/80 px-3 py-1">
               <div className={`flex items-center gap-1.5 font-bold uppercase tracking-wide text-emerald-400 ${scaleClasses.sectionHeader}`}>
-                <Scale className="h-4 w-4" />
+                <Scale className="h-3.5 w-3.5" />
                 <span>GT - KL (Phóng to)</span>
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => updatePanelFont('gtkl', -1.5)}
+                  title="Thu nhỏ cỡ chữ ô GT - KL"
+                  className="rounded px-1.5 py-0.5 text-[11px] font-bold text-slate-200 transition hover:bg-slate-800"
+                >
+                  A-
+                </button>
+                <span className="font-mono text-[11px] text-slate-400">{Math.round(panelFontSizes.gtkl)}px</span>
+                <button
+                  type="button"
+                  onClick={() => updatePanelFont('gtkl', 1.5)}
+                  title="Phóng to cỡ chữ ô GT - KL"
+                  className="rounded px-1.5 py-0.5 text-[11px] font-bold text-slate-200 transition hover:bg-slate-800"
+                >
+                  A+
+                </button>
+                <div className="mx-0.5 h-3.5 w-px bg-slate-700" />
                 <button
                   type="button"
                   onClick={() => togglePanelMaximize('gtkl')}
                   title="Thu nhỏ về bố cục chia ô"
-                  className="flex items-center gap-1 rounded-md border border-amber-500/50 bg-amber-500/20 px-2 py-1 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/30"
+                  className="flex items-center gap-1 rounded border border-amber-500/50 bg-amber-500/20 px-2 py-0.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/30"
                 >
                   <Minimize2 className="h-3.5 w-3.5" />
                   <span>Thu nhỏ</span>
@@ -1020,16 +1141,19 @@ export default function App() {
                   type="button"
                   onClick={() => hideSinglePanel('gtkl')}
                   title="Ẩn ô GT - KL"
-                  className="rounded-md p-1 text-slate-300 transition hover:bg-rose-500/20 hover:text-rose-300"
+                  className="rounded p-1 text-emerald-300 transition hover:bg-slate-800 hover:text-white"
                 >
-                  <X className="h-4 w-4" />
+                  <Eye className="h-3.5 w-3.5" />
                 </button>
               </div>
             </div>
-            <div className={`grid flex-1 grid-cols-1 gap-4 overflow-y-auto px-5 py-4 sm:grid-cols-2 ${scaleClasses.gtklBody}`}>
+            <div
+              style={{ fontSize: `${panelFontSizes.gtkl}px`, lineHeight: 1.5 }}
+              className="grid flex-1 grid-cols-1 gap-4 overflow-y-auto px-4 py-3 sm:grid-cols-2"
+            >
               <div className="border-b border-slate-800/70 pb-2 sm:border-b-0 sm:border-r sm:pb-0 sm:pr-4">
                 <div className="font-bold text-sky-400">Giả thiết (GT):</div>
-                <ul className="mt-1.5 list-disc space-y-1.5 pl-5 text-slate-50">
+                <ul className="mt-1 list-disc space-y-1 pl-5 text-slate-50">
                   {(lesson.given || []).map((g, idx) => (
                     <li key={idx}>
                       <MathText text={g} blockEquations={false} />
@@ -1039,7 +1163,7 @@ export default function App() {
               </div>
               <div className="sm:pl-2">
                 <div className="font-bold text-emerald-400">Kết luận (KL):</div>
-                <ul className="mt-1.5 list-disc space-y-1.5 pl-5 text-slate-50">
+                <ul className="mt-1 list-disc space-y-1 pl-5 text-slate-50">
                   {(lesson.prove || []).map((p, idx) => (
                     <li key={idx}>
                       <MathText text={p} blockEquations={false} />
@@ -1063,25 +1187,28 @@ export default function App() {
               isMaximized={true}
               onToggleMaximize={() => togglePanelMaximize('canvas')}
               onHidePanel={() => hideSinglePanel('canvas')}
+              labelFontScale={panelFontSizes.canvasLabel}
+              onDecreaseLabelScale={() => updatePanelFont('canvasLabel', -0.1)}
+              onIncreaseLabelScale={() => updatePanelFont('canvasLabel', 0.1)}
             />
           </section>
         )}
 
         {maximizedPanel === 'solution' && (
           <section className="flex min-h-[360px] flex-1 flex-col overflow-hidden rounded-xl border border-indigo-500/50 bg-[#0f172a] shadow-lg lg:min-h-0">
-            <div className="flex shrink-0 items-center justify-between border-b border-slate-800/90 bg-slate-900/80 px-3.5 py-2">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800/90 bg-slate-900/80 px-3 py-1">
               <div className="flex items-center gap-1.5">
-                <ListChecks className="h-4 w-4 text-emerald-400" />
+                <ListChecks className="h-3.5 w-3.5 text-emerald-400" />
                 <h2 className={`font-bold uppercase tracking-wide text-white ${scaleClasses.sectionHeader}`}>
                   Lời giải chi tiết (Phóng to)
                 </h2>
               </div>
 
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold text-slate-300">
+              <div className="flex items-center gap-1">
+                <span className="mr-1 text-xs font-semibold text-slate-300">
                   {showAllSolution
-                    ? `${totalSolveSteps} / ${totalSolveSteps}`
-                    : `${mode === 'solve' ? Math.max(0, solveStepIdx + 1) : 0} / ${totalSolveSteps}`}
+                    ? `${totalSolveSteps}/${totalSolveSteps}`
+                    : `${mode === 'solve' ? Math.max(0, solveStepIdx + 1) : 0}/${totalSolveSteps}`}
                 </span>
                 <button
                   type="button"
@@ -1096,16 +1223,34 @@ export default function App() {
                       }
                     }
                   }}
-                  className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-semibold text-slate-100 transition hover:bg-slate-700"
+                  className="flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-xs font-semibold text-slate-100 transition hover:bg-slate-700"
                 >
-                  <Eye className="h-3.5 w-3.5 text-emerald-400" />
-                  <span>{showAllSolution ? 'Theo từng bước' : 'Hiện tất cả'}</span>
+                  <span>{showAllSolution ? 'Từng bước' : 'Hiện tất cả'}</span>
                 </button>
+                <div className="mx-0.5 h-3.5 w-px bg-slate-700" />
+                <button
+                  type="button"
+                  onClick={() => updatePanelFont('solution', -1.5)}
+                  title="Thu nhỏ cỡ chữ ô Lời giải"
+                  className="rounded px-1.5 py-0.5 text-[11px] font-bold text-slate-200 transition hover:bg-slate-800"
+                >
+                  A-
+                </button>
+                <span className="font-mono text-[11px] text-slate-400">{Math.round(panelFontSizes.solution)}px</span>
+                <button
+                  type="button"
+                  onClick={() => updatePanelFont('solution', 1.5)}
+                  title="Phóng to cỡ chữ ô Lời giải"
+                  className="rounded px-1.5 py-0.5 text-[11px] font-bold text-slate-200 transition hover:bg-slate-800"
+                >
+                  A+
+                </button>
+                <div className="mx-0.5 h-3.5 w-px bg-slate-700" />
                 <button
                   type="button"
                   onClick={() => togglePanelMaximize('solution')}
                   title="Thu nhỏ về bố cục chia ô"
-                  className="flex items-center gap-1 rounded-md border border-amber-500/50 bg-amber-500/20 px-2 py-1 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/30"
+                  className="flex items-center gap-1 rounded border border-amber-500/50 bg-amber-500/20 px-2 py-0.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/30"
                 >
                   <Minimize2 className="h-3.5 w-3.5" />
                   <span>Thu nhỏ</span>
@@ -1114,24 +1259,24 @@ export default function App() {
                   type="button"
                   onClick={() => hideSinglePanel('solution')}
                   title="Ẩn ô Lời giải"
-                  className="rounded-md p-1 text-slate-300 transition hover:bg-rose-500/20 hover:text-rose-300"
+                  className="rounded p-1 text-indigo-300 transition hover:bg-slate-800 hover:text-white"
                 >
-                  <X className="h-4 w-4" />
+                  <Eye className="h-3.5 w-3.5" />
                 </button>
               </div>
             </div>
 
             <div
               ref={solutionScrollRef}
-              className="flex-1 space-y-2.5 overflow-y-auto px-5 py-3.5"
+              className="flex-1 space-y-2 overflow-y-auto px-4 py-3"
             >
               {visibleSolutionSteps.length === 0 ? (
-                <div className="flex h-full min-h-[180px] flex-col items-center justify-center rounded-lg border border-dashed border-slate-800 p-4 text-center">
-                  <p className={`font-semibold text-slate-200 ${scaleClasses.solutionBody}`}>
+                <div className="flex h-full min-h-[160px] flex-col items-center justify-center rounded-lg border border-dashed border-slate-800 p-4 text-center">
+                  <p style={{ fontSize: `${panelFontSizes.solution}px` }} className="font-semibold text-slate-200">
                     Đang ở giai đoạn dựng hình từng bước
                   </p>
-                  <p className="mt-1.5 max-w-lg text-sm text-slate-400">
-                    Bấm "Tự động giảng" để xem dựng hình và lời giải xuất hiện đồng bộ, hoặc bấm "Hiện tất cả" để xem ngay toàn bộ lời giải.
+                  <p className="mt-1 max-w-lg text-xs text-slate-400">
+                    Bấm "Tự động giảng" để xem dựng hình và lời giải đồng bộ, hoặc bấm "Hiện tất cả".
                   </p>
                 </div>
               ) : (
@@ -1147,13 +1292,13 @@ export default function App() {
                         setSolveStepIdx(idx);
                         jumpToGlobalStep(totalDrawSteps + idx);
                       }}
-                      className={`cursor-pointer rounded-lg border px-3.5 py-2.5 transition ${
+                      className={`cursor-pointer rounded-lg border px-3 py-2 transition ${
                         isActive
                           ? 'border-emerald-500/80 bg-emerald-950/45 text-white shadow-sm'
                           : 'border-transparent bg-slate-900/60 text-slate-100 hover:border-slate-700/80 hover:bg-slate-900'
                       }`}
                     >
-                      <div className={`min-w-0 ${scaleClasses.solutionBody}`}>
+                      <div style={{ fontSize: `${panelFontSizes.solution}px`, lineHeight: 1.5 }} className="min-w-0">
                         <MathText text={step.lineText} blockEquations={true} />
                       </div>
                     </div>
@@ -1164,39 +1309,64 @@ export default function App() {
           </section>
         )}
 
-        {/* Chế độ lưới đa ô tự động co giãn theo các ô đang bật */}
+        {/* Chế độ lưới đa ô co giãn 2 chiều (kéo ngang & dọc tự do) */}
         {!maximizedPanel && (
-          <>
-            {/* HÀNG 1: ĐỀ BÀI | GT - KL (tự ẩn khi tắt cả 2 ô; tự giãn full nếu tắt 1 trong 2) */}
+          <div className="flex flex-1 flex-col gap-1.5 lg:min-h-0 lg:gap-0">
+            {/* HÀNG 1: ĐỀ BÀI | THANH KÉO NGANG | GT - KL */}
             {(visiblePanels.problem || visiblePanels.gtkl) && (
               <div
-                className={`grid gap-2.5 ${
-                  visiblePanels.problem && visiblePanels.gtkl
-                    ? 'grid-cols-1 lg:grid-cols-2'
-                    : 'grid-cols-1'
-                } ${
+                ref={topRowRef}
+                style={
                   visiblePanels.canvas || visiblePanels.solution
-                    ? `shrink-0 ${scaleClasses.topRowHeight}`
-                    : 'min-h-[340px] flex-1 lg:min-h-0'
+                    ? { '--top-row-h': `${layoutSplits.topRowPct}%` }
+                    : undefined
+                }
+                className={`flex flex-col gap-1.5 lg:flex-row lg:gap-0 ${
+                  visiblePanels.canvas || visiblePanels.solution
+                    ? 'lg:h-[var(--top-row-h)] lg:shrink-0'
+                    : 'min-h-[320px] flex-1 lg:min-h-0'
                 }`}
               >
                 {/* Ô 1: Đề bài */}
                 {visiblePanels.problem && (
-                  <section className="flex min-h-[120px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow">
-                    <div className="flex shrink-0 items-center justify-between border-b border-slate-800/90 bg-slate-900/70 px-3.5 py-1.5">
+                  <section
+                    style={
+                      visiblePanels.gtkl
+                        ? { '--top-left-w': `${layoutSplits.topColPct}%` }
+                        : undefined
+                    }
+                    className={`flex min-h-[110px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow lg:min-h-0 ${
+                      visiblePanels.gtkl ? 'lg:w-[var(--top-left-w)] lg:shrink-0' : 'flex-1'
+                    }`}
+                  >
+                    <div className="flex shrink-0 items-center justify-between gap-1 border-b border-slate-800/90 bg-slate-900/70 px-2.5 py-1">
                       <div className={`flex items-center gap-1.5 font-bold uppercase tracking-wide text-sky-400 ${scaleClasses.sectionHeader}`}>
-                        <FileText className="h-4 w-4" />
+                        <FileText className="h-3.5 w-3.5 shrink-0" />
                         <span>Đề bài</span>
                       </div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="hidden text-xs font-medium text-slate-400 line-clamp-1 xl:inline">
-                          {lesson.title}
-                        </span>
+                      <div className="flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          onClick={() => updatePanelFont('problem', -1.5)}
+                          title="Thu nhỏ cỡ chữ Đề bài"
+                          className="rounded px-1.5 py-0.5 text-[11px] font-bold text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                        >
+                          A-
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updatePanelFont('problem', 1.5)}
+                          title="Phóng to cỡ chữ Đề bài"
+                          className="rounded px-1.5 py-0.5 text-[11px] font-bold text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                        >
+                          A+
+                        </button>
+                        <div className="mx-0.5 h-3.5 w-px bg-slate-700/80" />
                         <button
                           type="button"
                           onClick={() => togglePanelMaximize('problem')}
                           title="Phóng to toàn khung ô Đề bài"
-                          className="rounded-md p-1 text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                          className="rounded p-1 text-slate-300 transition hover:bg-slate-800 hover:text-white"
                         >
                           <Maximize2 className="h-3.5 w-3.5" />
                         </button>
@@ -1204,32 +1374,85 @@ export default function App() {
                           type="button"
                           onClick={() => hideSinglePanel('problem')}
                           title="Ẩn ô Đề bài"
-                          className="rounded-md p-1 text-slate-300 transition hover:bg-rose-500/20 hover:text-rose-300"
+                          className="rounded p-1 text-sky-400 transition hover:bg-slate-800 hover:text-white"
                         >
-                          <X className="h-3.5 w-3.5" />
+                          <Eye className="h-3.5 w-3.5" />
                         </button>
                       </div>
                     </div>
-                    <div className={`flex-1 overflow-y-auto px-3.5 py-2.5 text-slate-100 ${scaleClasses.problemBody}`}>
+                    <div
+                      style={{ fontSize: `${panelFontSizes.problem}px`, lineHeight: 1.5 }}
+                      className="flex-1 overflow-y-auto px-3 py-2 text-slate-100"
+                    >
                       <MathText text={lesson.problemText} blockEquations={false} />
                     </div>
                   </section>
                 )}
 
+                {/* Thanh kéo thay đổi bề ngang giữa Đề bài và GT - KL */}
+                {visiblePanels.problem && visiblePanels.gtkl && (
+                  <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      setActiveSplitter('topCol');
+                    }}
+                    onDoubleClick={() =>
+                      setLayoutSplits((prev) => {
+                        const next = { ...prev, topColPct: 50 };
+                        localStorage.setItem('toan_hinh_layout_splits', JSON.stringify(next));
+                        return next;
+                      })
+                    }
+                    title="Kéo trái/phải để phóng to/thu nhỏ Đề bài hoặc GT - KL (nháy đúp để chia đều 50/50)"
+                    className={`group hidden w-2.5 shrink-0 cursor-col-resize touch-none items-center justify-center lg:flex ${
+                      activeSplitter === 'topCol' ? 'bg-sky-500/20' : ''
+                    }`}
+                  >
+                    <div
+                      className={`flex h-10 w-1.5 items-center justify-center rounded-full transition ${
+                        activeSplitter === 'topCol'
+                          ? 'bg-sky-400 text-slate-950'
+                          : 'bg-slate-800 text-slate-500 group-hover:bg-sky-500/70 group-hover:text-white'
+                      }`}
+                    >
+                      <GripVertical className="h-3 w-3" />
+                    </div>
+                  </div>
+                )}
+
                 {/* Ô 2: GT - KL */}
                 {visiblePanels.gtkl && (
-                  <section className="flex min-h-[120px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow">
-                    <div className="flex shrink-0 items-center justify-between border-b border-slate-800/90 bg-slate-900/70 px-3.5 py-1.5">
+                  <section className="flex min-h-[110px] min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow lg:min-h-0">
+                    <div className="flex shrink-0 items-center justify-between gap-1 border-b border-slate-800/90 bg-slate-900/70 px-2.5 py-1">
                       <div className={`flex items-center gap-1.5 font-bold uppercase tracking-wide text-emerald-400 ${scaleClasses.sectionHeader}`}>
-                        <Scale className="h-4 w-4" />
+                        <Scale className="h-3.5 w-3.5 shrink-0" />
                         <span>GT - KL</span>
                       </div>
-                      <div className="flex items-center gap-1">
+                      <div className="flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          onClick={() => updatePanelFont('gtkl', -1.5)}
+                          title="Thu nhỏ cỡ chữ GT - KL"
+                          className="rounded px-1.5 py-0.5 text-[11px] font-bold text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                        >
+                          A-
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updatePanelFont('gtkl', 1.5)}
+                          title="Phóng to cỡ chữ GT - KL"
+                          className="rounded px-1.5 py-0.5 text-[11px] font-bold text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                        >
+                          A+
+                        </button>
+                        <div className="mx-0.5 h-3.5 w-px bg-slate-700/80" />
                         <button
                           type="button"
                           onClick={() => togglePanelMaximize('gtkl')}
                           title="Phóng to toàn khung ô GT - KL"
-                          className="rounded-md p-1 text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                          className="rounded p-1 text-slate-300 transition hover:bg-slate-800 hover:text-white"
                         >
                           <Maximize2 className="h-3.5 w-3.5" />
                         </button>
@@ -1237,16 +1460,19 @@ export default function App() {
                           type="button"
                           onClick={() => hideSinglePanel('gtkl')}
                           title="Ẩn ô GT - KL"
-                          className="rounded-md p-1 text-slate-300 transition hover:bg-rose-500/20 hover:text-rose-300"
+                          className="rounded p-1 text-emerald-400 transition hover:bg-slate-800 hover:text-white"
                         >
-                          <X className="h-3.5 w-3.5" />
+                          <Eye className="h-3.5 w-3.5" />
                         </button>
                       </div>
                     </div>
-                    <div className={`grid flex-1 grid-cols-1 gap-2.5 overflow-y-auto px-3.5 py-2.5 sm:grid-cols-2 ${scaleClasses.gtklBody}`}>
-                      <div className="border-b border-slate-800/70 pb-1.5 sm:border-b-0 sm:border-r sm:pb-0 sm:pr-3">
+                    <div
+                      style={{ fontSize: `${panelFontSizes.gtkl}px`, lineHeight: 1.48 }}
+                      className="grid flex-1 grid-cols-1 gap-2 overflow-y-auto px-3 py-2 sm:grid-cols-2"
+                    >
+                      <div className="border-b border-slate-800/70 pb-1.5 sm:border-b-0 sm:border-r sm:pb-0 sm:pr-2.5">
                         <div className="font-bold text-sky-400">Giả thiết (GT):</div>
-                        <ul className="mt-1 list-disc space-y-1 pl-5 text-slate-100">
+                        <ul className="mt-1 list-disc space-y-1 pl-4 text-slate-100">
                           {(lesson.given || []).map((g, idx) => (
                             <li key={idx}>
                               <MathText text={g} blockEquations={false} />
@@ -1256,7 +1482,7 @@ export default function App() {
                       </div>
                       <div className="sm:pl-1">
                         <div className="font-bold text-emerald-400">Kết luận (KL):</div>
-                        <ul className="mt-1 list-disc space-y-1 pl-5 text-slate-100">
+                        <ul className="mt-1 list-disc space-y-1 pl-4 text-slate-100">
                           {(lesson.prove || []).map((p, idx) => (
                             <li key={idx}>
                               <MathText text={p} blockEquations={false} />
@@ -1270,18 +1496,57 @@ export default function App() {
               </div>
             )}
 
-            {/* HÀNG 2: HÌNH VẼ | LỜI GIẢI (tự động bung cao 100% khi ẩn Hàng 1; tự giãn full ngang nếu ẩn 1 ô) */}
+            {/* Thanh kéo thay đổi chiều cao giữa Hàng trên (Đề/GT-KL) và Hàng dưới (Hình/Lời giải) */}
+            {(visiblePanels.problem || visiblePanels.gtkl) && (visiblePanels.canvas || visiblePanels.solution) && (
+              <div
+                role="separator"
+                aria-orientation="horizontal"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  setActiveSplitter('row');
+                }}
+                onDoubleClick={() =>
+                  setLayoutSplits((prev) => {
+                    const next = { ...prev, topRowPct: 31 };
+                    localStorage.setItem('toan_hinh_layout_splits', JSON.stringify(next));
+                    return next;
+                  })
+                }
+                title="Kéo lên/xuống để phóng to/thu nhỏ chiều cao hàng trên và hàng dưới (nháy đúp để đặt lại)"
+                className={`group hidden h-2.5 shrink-0 cursor-row-resize touch-none items-center justify-center lg:flex ${
+                  activeSplitter === 'row' ? 'bg-emerald-500/20' : ''
+                }`}
+              >
+                <div
+                  className={`flex h-1.5 w-12 items-center justify-center rounded-full transition ${
+                    activeSplitter === 'row'
+                      ? 'bg-emerald-400 text-slate-950'
+                      : 'bg-slate-800 text-slate-500 group-hover:bg-emerald-500/70 group-hover:text-white'
+                  }`}
+                >
+                  <GripHorizontal className="h-3 w-3" />
+                </div>
+              </div>
+            )}
+
+            {/* HÀNG 2: HÌNH VẼ | THANH KÉO NGANG | LỜI GIẢI */}
             {(visiblePanels.canvas || visiblePanels.solution) && (
               <div
-                className={`grid min-h-[360px] flex-1 gap-2.5 lg:min-h-0 ${
-                  visiblePanels.canvas && visiblePanels.solution
-                    ? 'grid-cols-1 lg:grid-cols-2'
-                    : 'grid-cols-1'
-                }`}
+                ref={bottomRowRef}
+                className="flex min-h-[320px] flex-1 flex-col gap-1.5 lg:min-h-0 lg:flex-row lg:gap-0"
               >
                 {/* Ô 3: Hình vẽ */}
                 {visiblePanels.canvas && (
-                  <section className="flex min-h-[320px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow lg:min-h-0">
+                  <section
+                    style={
+                      visiblePanels.solution
+                        ? { '--bottom-left-w': `${layoutSplits.bottomColPct}%` }
+                        : undefined
+                    }
+                    className={`flex min-h-[280px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow lg:min-h-0 ${
+                      visiblePanels.solution ? 'lg:w-[var(--bottom-left-w)] lg:shrink-0' : 'flex-1'
+                    }`}
+                  >
                     <GeometryCanvas
                       geometry={lesson.geometry}
                       mode={mode}
@@ -1292,26 +1557,62 @@ export default function App() {
                       isMaximized={false}
                       onToggleMaximize={() => togglePanelMaximize('canvas')}
                       onHidePanel={() => hideSinglePanel('canvas')}
+                      labelFontScale={panelFontSizes.canvasLabel}
+                      onDecreaseLabelScale={() => updatePanelFont('canvasLabel', -0.1)}
+                      onIncreaseLabelScale={() => updatePanelFont('canvasLabel', 0.1)}
                     />
                   </section>
                 )}
 
+                {/* Thanh kéo thay đổi bề ngang giữa Hình vẽ và Lời giải */}
+                {visiblePanels.canvas && visiblePanels.solution && (
+                  <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      setActiveSplitter('bottomCol');
+                    }}
+                    onDoubleClick={() =>
+                      setLayoutSplits((prev) => {
+                        const next = { ...prev, bottomColPct: 50 };
+                        localStorage.setItem('toan_hinh_layout_splits', JSON.stringify(next));
+                        return next;
+                      })
+                    }
+                    title="Kéo trái/phải để phóng to/thu nhỏ Hình vẽ hoặc Lời giải (nháy đúp để chia đều 50/50)"
+                    className={`group hidden w-2.5 shrink-0 cursor-col-resize touch-none items-center justify-center lg:flex ${
+                      activeSplitter === 'bottomCol' ? 'bg-amber-500/20' : ''
+                    }`}
+                  >
+                    <div
+                      className={`flex h-10 w-1.5 items-center justify-center rounded-full transition ${
+                        activeSplitter === 'bottomCol'
+                          ? 'bg-amber-400 text-slate-950'
+                          : 'bg-slate-800 text-slate-500 group-hover:bg-amber-500/70 group-hover:text-white'
+                      }`}
+                    >
+                      <GripVertical className="h-3 w-3" />
+                    </div>
+                  </div>
+                )}
+
                 {/* Ô 4: Lời giải */}
                 {visiblePanels.solution && (
-                  <section className="flex min-h-[320px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow lg:min-h-0">
-                    <div className="flex shrink-0 items-center justify-between border-b border-slate-800/90 bg-slate-900/70 px-3.5 py-1.5">
+                  <section className="flex min-h-[280px] min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow lg:min-h-0">
+                    <div className="flex shrink-0 items-center justify-between gap-1 border-b border-slate-800/90 bg-slate-900/70 px-2.5 py-1">
                       <div className="flex items-center gap-1.5">
-                        <ListChecks className="h-4 w-4 text-emerald-400" />
+                        <ListChecks className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
                         <h2 className={`font-bold uppercase tracking-wide text-white ${scaleClasses.sectionHeader}`}>
-                          Lời giải chi tiết
+                          Lời giải
                         </h2>
                       </div>
 
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-xs font-semibold text-slate-300">
+                      <div className="flex items-center gap-0.5">
+                        <span className="mr-1 text-[11px] font-semibold text-slate-300">
                           {showAllSolution
-                            ? `${totalSolveSteps} / ${totalSolveSteps}`
-                            : `${mode === 'solve' ? Math.max(0, solveStepIdx + 1) : 0} / ${totalSolveSteps}`}
+                            ? `${totalSolveSteps}/${totalSolveSteps}`
+                            : `${mode === 'solve' ? Math.max(0, solveStepIdx + 1) : 0}/${totalSolveSteps}`}
                         </span>
                         <button
                           type="button"
@@ -1326,16 +1627,33 @@ export default function App() {
                               }
                             }
                           }}
-                          className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-semibold text-slate-100 transition hover:bg-slate-700"
+                          className="rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] font-semibold text-slate-100 transition hover:bg-slate-700"
                         >
-                          <Eye className="h-3.5 w-3.5 text-emerald-400" />
-                          <span>{showAllSolution ? 'Theo từng bước' : 'Hiện tất cả'}</span>
+                          {showAllSolution ? 'Từng bước' : 'Hiện tất cả'}
                         </button>
+                        <div className="mx-0.5 h-3.5 w-px bg-slate-700/80" />
+                        <button
+                          type="button"
+                          onClick={() => updatePanelFont('solution', -1.5)}
+                          title="Thu nhỏ cỡ chữ Lời giải"
+                          className="rounded px-1.5 py-0.5 text-[11px] font-bold text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                        >
+                          A-
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updatePanelFont('solution', 1.5)}
+                          title="Phóng to cỡ chữ Lời giải"
+                          className="rounded px-1.5 py-0.5 text-[11px] font-bold text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                        >
+                          A+
+                        </button>
+                        <div className="mx-0.5 h-3.5 w-px bg-slate-700/80" />
                         <button
                           type="button"
                           onClick={() => togglePanelMaximize('solution')}
                           title="Phóng to toàn khung ô Lời giải"
-                          className="rounded-md p-1 text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                          className="rounded p-1 text-slate-300 transition hover:bg-slate-800 hover:text-white"
                         >
                           <Maximize2 className="h-3.5 w-3.5" />
                         </button>
@@ -1343,24 +1661,24 @@ export default function App() {
                           type="button"
                           onClick={() => hideSinglePanel('solution')}
                           title="Ẩn ô Lời giải"
-                          className="rounded-md p-1 text-slate-300 transition hover:bg-rose-500/20 hover:text-rose-300"
+                          className="rounded p-1 text-indigo-400 transition hover:bg-slate-800 hover:text-white"
                         >
-                          <X className="h-3.5 w-3.5" />
+                          <Eye className="h-3.5 w-3.5" />
                         </button>
                       </div>
                     </div>
 
                     <div
                       ref={solutionScrollRef}
-                      className="flex-1 space-y-2 overflow-y-auto px-3.5 py-2.5"
+                      className="flex-1 space-y-1.5 overflow-y-auto px-3 py-2"
                     >
                       {visibleSolutionSteps.length === 0 ? (
-                        <div className="flex h-full min-h-[180px] flex-col items-center justify-center rounded-lg border border-dashed border-slate-800 p-4 text-center">
-                          <p className={`font-semibold text-slate-200 ${scaleClasses.solutionBody}`}>
+                        <div className="flex h-full min-h-[160px] flex-col items-center justify-center rounded-lg border border-dashed border-slate-800 p-3 text-center">
+                          <p style={{ fontSize: `${panelFontSizes.solution}px` }} className="font-semibold text-slate-200">
                             Đang ở giai đoạn dựng hình từng bước
                           </p>
-                          <p className="mt-1.5 max-w-lg text-sm text-slate-400">
-                            Bấm "Tự động giảng" để xem dựng hình và lời giải xuất hiện đồng bộ, hoặc bấm "Hiện tất cả" để xem ngay toàn bộ lời giải.
+                          <p className="mt-1 max-w-lg text-xs text-slate-400">
+                            Bấm "Tự động giảng" để xem dựng hình và lời giải đồng bộ, hoặc bấm "Hiện tất cả".
                           </p>
                         </div>
                       ) : (
@@ -1376,13 +1694,13 @@ export default function App() {
                                 setSolveStepIdx(idx);
                                 jumpToGlobalStep(totalDrawSteps + idx);
                               }}
-                              className={`cursor-pointer rounded-lg border px-3 py-2 transition ${
+                              className={`cursor-pointer rounded-lg border px-2.5 py-1.5 transition ${
                                 isActive
                                   ? 'border-emerald-500/80 bg-emerald-950/45 text-white shadow-sm'
                                   : 'border-transparent bg-slate-900/60 text-slate-100 hover:border-slate-700/80 hover:bg-slate-900'
                               }`}
                             >
-                              <div className={`min-w-0 ${scaleClasses.solutionBody}`}>
+                              <div style={{ fontSize: `${panelFontSizes.solution}px`, lineHeight: 1.48 }} className="min-w-0">
                                 <MathText text={step.lineText} blockEquations={true} />
                               </div>
                             </div>
@@ -1394,33 +1712,30 @@ export default function App() {
                 )}
               </div>
             )}
-          </>
+          </div>
         )}
       </main>
 
-      {/* Cụm điều khiển cố định phía dưới gồm 3 phần theo đúng bố cục yêu cầu:
-          1. Lời thuyết minh (hiển thị tối đa 2 dòng to rõ trên TV & Điện thoại)
-          2. Thanh tiến trình (hỗ trợ bấm & kéo tua mượt mà, không nhảy về đầu)
-          3. Nút "Tự động giảng", Tốc độ, loa, ... Nút "Tải video" */}
-      <footer className="shrink-0 border-t border-slate-800 bg-[#0f172a] px-3 py-2 sm:px-4">
-        <div className="mx-auto flex max-w-[1680px] flex-col gap-1.5">
-          {/* 1. Lời thuyết minh */}
-          <div className="flex items-start gap-2 rounded-lg border border-slate-800/90 bg-slate-950/80 px-3.5 py-2">
-            <MessageSquareQuote className="mt-0.5 h-5 w-5 shrink-0 text-sky-400" />
-            <span className="mt-0.5 shrink-0 text-xs font-bold uppercase tracking-wider text-sky-400 sm:text-[13px]">
-              Lời thuyết minh:
+      {/* Cụm điều khiển gọn nhẹ phía dưới để nhường tối đa diện tích cho 4 ô bài giảng */}
+      <footer className="shrink-0 border-t border-slate-800 bg-[#0f172a] px-2.5 py-1 sm:px-3">
+        <div className="mx-auto flex max-w-[1680px] flex-col gap-1">
+          {/* 1. Dòng Lời thuyết minh thu gọn */}
+          <div className="flex items-center gap-1.5 rounded-md border border-slate-800/90 bg-slate-950/85 px-2.5 py-1">
+            <MessageSquareQuote className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+            <span className="shrink-0 text-[11px] font-bold uppercase tracking-wider text-sky-400">
+              Thuyết minh:
             </span>
             <p className={`min-w-0 flex-1 line-clamp-2 text-slate-50 ${scaleClasses.subtitleText}`} title={activeSubtitleText}>
               {activeSubtitleText}
             </p>
           </div>
 
-          {/* 2. Thanh tiến trình (bấm hoặc kéo trượt để tua chính xác) */}
-          <div className="flex items-center gap-3">
-            <span className="shrink-0 font-mono text-xs font-semibold text-slate-300">
+          {/* 2. Dòng thanh đoạn chạy thu gọn */}
+          <div className="flex items-center gap-2">
+            <span className="shrink-0 font-mono text-[11px] font-semibold text-slate-300">
               {resolvedAudioUrl && audioDurationSec > 0
                 ? formatTimeMMSS(audioCurrentSec)
-                : `Bước ${currentGlobalStep + 1}`}
+                : `B${currentGlobalStep + 1}`}
             </span>
 
             <div
@@ -1430,16 +1745,15 @@ export default function App() {
               onPointerUp={handleProgressPointerUp}
               onPointerCancel={handleProgressPointerUp}
               title="Bấm hoặc kéo để tua nhanh đến vị trí bài giảng"
-              className="group relative flex h-4 flex-1 cursor-pointer touch-none items-center"
+              className="group relative flex h-2.5 flex-1 cursor-pointer touch-none items-center"
             >
-              <div className="relative h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
+              <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
                 <div
                   className={`h-full rounded-full bg-gradient-to-r from-sky-500 to-emerald-400 ${
                     isScrubbing ? '' : 'transition-all duration-100'
                   }`}
                   style={{ width: `${progressPercent}%` }}
                 />
-                {/* Các vạch chia mốc từng bước */}
                 {Array.from({ length: Math.max(0, totalTimelineSteps - 1) }).map((_, i) => {
                   const leftPct = ((i + 1) / totalTimelineSteps) * 100;
                   return (
@@ -1452,32 +1766,30 @@ export default function App() {
                 })}
               </div>
 
-              {/* Nút kéo tua tròn hiển thị khi rê chuột hoặc đang kéo */}
               <span
                 style={{ left: `${progressPercent}%` }}
-                className={`pointer-events-none absolute h-4 w-4 -translate-x-1/2 rounded-full border-2 border-white bg-emerald-400 shadow transition-opacity ${
+                className={`pointer-events-none absolute h-3 w-3 -translate-x-1/2 rounded-full border border-white bg-emerald-400 shadow transition-opacity ${
                   isScrubbing ? 'scale-110 opacity-100' : 'opacity-0 group-hover:opacity-100'
                 }`}
               />
             </div>
 
-            <span className="shrink-0 font-mono text-xs font-semibold text-slate-300">
+            <span className="shrink-0 font-mono text-[11px] font-semibold text-slate-300">
               {resolvedAudioUrl && audioDurationSec > 0
                 ? formatTimeMMSS(audioDurationSec)
-                : `${totalTimelineSteps} bước`}
+                : `${totalTimelineSteps}`}
             </span>
           </div>
 
-          {/* 3. Hàng nút điều khiển: Tự động giảng, Tốc độ, Loa, ... Nút Tải video */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-            {/* Cụm điều hướng từng bước */}
-            <div className="flex items-center gap-1.5">
+          {/* 3. Dòng nút điều khiển & Tải video thu gọn */}
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1">
               <button
                 type="button"
                 onClick={handleReset}
-                className={`flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 font-medium text-slate-200 transition hover:bg-slate-700 ${scaleClasses.controlText}`}
+                className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-xs font-medium text-slate-200 transition hover:bg-slate-700"
               >
-                <RotateCcw className="h-4 w-4" />
+                <RotateCcw className="h-3.5 w-3.5" />
                 <span>Vẽ lại</span>
               </button>
 
@@ -1486,12 +1798,12 @@ export default function App() {
                 onClick={handlePrevStep}
                 disabled={currentGlobalStep <= 0}
                 title="Bước trước"
-                className="rounded-lg border border-slate-700 bg-slate-800 p-1.5 text-slate-200 transition hover:bg-slate-700 disabled:opacity-40"
+                className="rounded-md border border-slate-700 bg-slate-800 p-1 text-slate-200 transition hover:bg-slate-700 disabled:opacity-40"
               >
-                <ChevronLeft className="h-4 w-4" />
+                <ChevronLeft className="h-3.5 w-3.5" />
               </button>
 
-              <span className={`px-1 font-semibold text-slate-200 ${scaleClasses.controlText}`}>
+              <span className="px-1 text-xs font-semibold text-slate-200">
                 Bước {currentGlobalStep + 1}/{totalTimelineSteps}
               </span>
 
@@ -1500,24 +1812,23 @@ export default function App() {
                 onClick={handleNextStep}
                 disabled={currentGlobalStep >= totalTimelineSteps - 1}
                 title="Bước tiếp theo"
-                className="rounded-lg border border-slate-700 bg-slate-800 p-1.5 text-slate-200 transition hover:bg-slate-700 disabled:opacity-40"
+                className="rounded-md border border-slate-700 bg-slate-800 p-1 text-slate-200 transition hover:bg-slate-700 disabled:opacity-40"
               >
-                <ChevronRight className="h-4 w-4" />
+                <ChevronRight className="h-3.5 w-3.5" />
               </button>
             </div>
 
-            {/* Cụm nút trung tâm: Tự động giảng, Tốc độ, Loa */}
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={handleTogglePlay}
-                className={`flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-1.5 font-bold text-white shadow transition hover:bg-emerald-500 ${scaleClasses.controlText}`}
+                className="flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 text-xs font-bold text-white shadow transition hover:bg-emerald-500"
               >
-                {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+                {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
                 <span>{isPlaying ? 'Tạm dừng' : 'Tự động giảng'}</span>
               </button>
 
-              <div className={`flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-slate-200 ${scaleClasses.controlText}`}>
+              <div className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-xs text-slate-200">
                 <span className="text-slate-400">Tốc độ:</span>
                 <select
                   value={playbackRate}
@@ -1531,7 +1842,7 @@ export default function App() {
                 </select>
               </div>
 
-              <div className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5">
+              <div className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-1">
                 <button
                   type="button"
                   onClick={() => setIsMuted((m) => !m)}
@@ -1539,9 +1850,9 @@ export default function App() {
                   className="text-slate-200 hover:text-white"
                 >
                   {isMuted || volume === 0 ? (
-                    <VolumeX className="h-4 w-4 text-rose-400" />
+                    <VolumeX className="h-3.5 w-3.5 text-rose-400" />
                   ) : (
-                    <Volume2 className="h-4 w-4 text-emerald-400" />
+                    <Volume2 className="h-3.5 w-3.5 text-emerald-400" />
                   )}
                 </button>
                 <input
@@ -1556,26 +1867,25 @@ export default function App() {
                     if (v > 0 && isMuted) setIsMuted(false);
                   }}
                   title="Âm lượng loa"
-                  className="h-1.5 w-16 cursor-pointer accent-emerald-400"
+                  className="h-1 w-14 cursor-pointer accent-emerald-400"
                 />
               </div>
             </div>
 
-            {/* Cụm bên phải: Nút Tải video */}
-            <div className="flex items-center gap-2">
+            <div className="flex items-center">
               <button
                 type="button"
                 onClick={handleExportVideo}
-                className={`flex items-center gap-1.5 rounded-xl px-4 py-1.5 font-semibold shadow transition ${scaleClasses.controlText} ${
+                className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold shadow transition ${
                   isExportingVideo
                     ? 'border border-amber-500/60 bg-amber-950/60 text-amber-200 hover:bg-amber-900/60'
                     : 'border border-sky-500/50 bg-sky-600/20 text-sky-200 hover:bg-sky-600/35 hover:text-white'
                 }`}
               >
-                <Video className="h-4 w-4 text-sky-400" />
+                <Video className="h-3.5 w-3.5 text-sky-400" />
                 <span>
                   {isExportingVideo
-                    ? `Đang xuất video (${videoProgressPct}%) • Bấm để hủy`
+                    ? `Đang xuất (${videoProgressPct}%) • Hủy`
                     : 'Tải video'}
                 </span>
               </button>

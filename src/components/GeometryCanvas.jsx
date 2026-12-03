@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ZoomIn, ZoomOut, RotateCcw, Grid, Tag, Maximize2, Minimize2, X } from 'lucide-react';
+import { ZoomIn, ZoomOut, RotateCcw, Grid, Tag, Maximize2, Minimize2, Eye } from 'lucide-react';
 
 const COLOR_MAP = {
   main: '#e2e8f0',
@@ -501,9 +501,10 @@ export function renderGeometryScene(
     zoom = 1,
     showGrid = true,
     showLabels = true,
-    padTop = 48,
-    padBottom = 22,
-    padX = 28
+    labelFontScale = 1,
+    padTop = 44,
+    padBottom = 18,
+    padX = 24
   }
 ) {
   ctx.fillStyle = '#0b1120';
@@ -726,7 +727,7 @@ export function renderGeometryScene(
       const mx = (p1.x + p2.x) / 2 + (Number(seg.labelDx) || 0);
       const my = (p1.y + p2.y) / 2 + (Number(seg.labelDy) || -14);
       ctx.save();
-      ctx.font = '700 15.5px Inter, system-ui, sans-serif';
+      ctx.font = `700 ${(15.5 * labelFontScale).toFixed(1)}px Inter, system-ui, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.lineJoin = 'round';
@@ -819,7 +820,7 @@ export function renderGeometryScene(
       const lr = r + 19;
       const lx = v.x + Math.cos(midAng) * lr + (Number(arc.labelDx) || 0);
       const ly = v.y + Math.sin(midAng) * lr + (Number(arc.labelDy) || 0);
-      ctx.font = '700 15.5px Inter, system-ui, sans-serif';
+      ctx.font = `700 ${(15.5 * labelFontScale).toFixed(1)}px Inter, system-ui, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.lineJoin = 'round';
@@ -920,7 +921,7 @@ export function renderGeometryScene(
       const lx = pt.x + (Number(pt.dx) || 0);
       const ly = pt.y + (Number(pt.dy) || -16);
       ctx.save();
-      ctx.font = '700 17.5px Inter, system-ui, sans-serif';
+      ctx.font = `700 ${(17.5 * labelFontScale).toFixed(1)}px Inter, system-ui, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.lineJoin = 'round';
@@ -950,7 +951,10 @@ export default function GeometryCanvas({
   drawProgress = 1,
   isMaximized = false,
   onToggleMaximize = null,
-  onHidePanel = null
+  onHidePanel = null,
+  labelFontScale = 1,
+  onDecreaseLabelScale = null,
+  onIncreaseLabelScale = null
 }) {
   const canvasRef = useRef(null);
   const [zoom, setZoom] = useState(1);
@@ -969,8 +973,8 @@ export default function GeometryCanvas({
     const render = () => {
       const rect = parent.getBoundingClientRect();
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const W = Math.max(260, Math.floor(rect.width));
-      const H = Math.max(220, Math.floor(rect.height));
+      const W = Math.max(200, Math.floor(rect.width));
+      const H = Math.max(160, Math.floor(rect.height));
 
       if (canvas.width !== Math.floor(W * dpr) || canvas.height !== Math.floor(H * dpr)) {
         canvas.width = Math.floor(W * dpr);
@@ -992,7 +996,8 @@ export default function GeometryCanvas({
         drawProgress,
         zoom,
         showGrid,
-        showLabels
+        showLabels,
+        labelFontScale
       });
       ctx.restore();
     };
@@ -1001,7 +1006,7 @@ export default function GeometryCanvas({
     const ro = new ResizeObserver(render);
     ro.observe(parent);
     return () => ro.disconnect();
-  }, [geometry, mode, activeDrawStep, activeSolveStep, activeStepConfig, drawProgress, zoom, pan, showGrid, showLabels]);
+  }, [geometry, mode, activeDrawStep, activeSolveStep, activeStepConfig, drawProgress, zoom, pan, showGrid, showLabels, labelFontScale]);
 
   const handlePointerDown = (e) => {
     if (e.button !== 0) return;
@@ -1032,7 +1037,7 @@ export default function GeometryCanvas({
   const handleWheel = (e) => {
     if (!e.ctrlKey && !e.metaKey && Math.abs(e.deltaY) < 4) return;
     const delta = e.deltaY < 0 ? 0.12 : -0.12;
-    setZoom((z) => Math.min(2.6, Math.max(0.55, +(z + delta).toFixed(2))));
+    setZoom((z) => Math.min(3.5, Math.max(0.4, +(z + delta).toFixed(2))));
   };
 
   return (
@@ -1049,35 +1054,57 @@ export default function GeometryCanvas({
       <canvas ref={canvasRef} className="w-full h-full block" />
 
       {/* Nhãn góc trái trên */}
-      <div className="pointer-events-none absolute top-2.5 left-3 flex items-center gap-1.5 rounded-lg border border-slate-800/80 bg-slate-900/80 px-2.5 py-1 text-xs font-bold uppercase tracking-wide text-amber-400 backdrop-blur-md">
+      <div className="pointer-events-none absolute top-2 left-2.5 flex items-center gap-1.5 rounded-lg border border-slate-800/80 bg-slate-900/85 px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-amber-400 backdrop-blur-md">
         <span>Hình vẽ</span>
         {zoom !== 1 && (
-          <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-200">
+          <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10.5px] text-slate-200">
             {Math.round(zoom * 100)}%
           </span>
         )}
       </div>
 
-      {/* Thanh công cụ góc phải trên: Zoom, Lưới, Nhãn, Phóng to toàn khung, Ẩn ô */}
+      {/* Thanh công cụ góc phải trên: Cỡ chữ nhãn (A-/A+), Zoom hình, Lưới, Nhãn, Phóng to khung, Mắt ẩn ô */}
       <div
         onPointerDown={(e) => e.stopPropagation()}
-        className="absolute top-2.5 right-2.5 flex flex-wrap items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-900/90 p-1 shadow-lg backdrop-blur-md"
+        className="absolute top-2 right-2 flex flex-wrap items-center gap-0.5 rounded-lg border border-slate-700/80 bg-slate-900/90 p-0.5 shadow-lg backdrop-blur-md"
       >
+        {(onDecreaseLabelScale || onIncreaseLabelScale) && (
+          <>
+            <button
+              type="button"
+              onClick={onDecreaseLabelScale}
+              title="Thu nhỏ cỡ chữ tên điểm & số đo trên hình"
+              className="rounded px-1.5 py-1 text-[11px] font-bold text-slate-200 transition hover:bg-slate-800 hover:text-white"
+            >
+              A-
+            </button>
+            <button
+              type="button"
+              onClick={onIncreaseLabelScale}
+              title="Phóng to cỡ chữ tên điểm & số đo trên hình"
+              className="rounded px-1.5 py-1 text-[11px] font-bold text-slate-200 transition hover:bg-slate-800 hover:text-white"
+            >
+              A+
+            </button>
+            <div className="mx-0.5 h-3.5 w-px bg-slate-700/80" />
+          </>
+        )}
+
         <button
           type="button"
-          onClick={() => setZoom((z) => Math.min(2.6, +(z + 0.15).toFixed(2)))}
+          onClick={() => setZoom((z) => Math.min(3.5, +(z + 0.15).toFixed(2)))}
           title="Phóng to hình vẽ"
-          className="rounded-md p-1.5 text-slate-200 transition hover:bg-slate-800 hover:text-white"
+          className="rounded p-1 text-slate-200 transition hover:bg-slate-800 hover:text-white"
         >
-          <ZoomIn className="h-4 w-4" />
+          <ZoomIn className="h-3.5 w-3.5" />
         </button>
         <button
           type="button"
-          onClick={() => setZoom((z) => Math.max(0.55, +(z - 0.15).toFixed(2)))}
+          onClick={() => setZoom((z) => Math.max(0.4, +(z - 0.15).toFixed(2)))}
           title="Thu nhỏ hình vẽ"
-          className="rounded-md p-1.5 text-slate-200 transition hover:bg-slate-800 hover:text-white"
+          className="rounded p-1 text-slate-200 transition hover:bg-slate-800 hover:text-white"
         >
-          <ZoomOut className="h-4 w-4" />
+          <ZoomOut className="h-3.5 w-3.5" />
         </button>
         <button
           type="button"
@@ -1086,34 +1113,34 @@ export default function GeometryCanvas({
             setPan({ x: 0, y: 0 });
           }}
           title="Căn vừa khung (100%)"
-          className="rounded-md p-1.5 text-slate-200 transition hover:bg-slate-800 hover:text-white"
+          className="rounded p-1 text-slate-200 transition hover:bg-slate-800 hover:text-white"
         >
-          <RotateCcw className="h-4 w-4" />
+          <RotateCcw className="h-3.5 w-3.5" />
         </button>
-        <div className="mx-0.5 h-4 w-px bg-slate-700/80" />
+        <div className="mx-0.5 h-3.5 w-px bg-slate-700/80" />
         <button
           type="button"
           onClick={() => setShowGrid((v) => !v)}
           title="Bật/tắt lưới ô ly"
-          className={`rounded-md p-1.5 transition ${
+          className={`rounded p-1 transition ${
             showGrid ? 'bg-sky-500/20 text-sky-400' : 'text-slate-400 hover:text-white'
           }`}
         >
-          <Grid className="h-4 w-4" />
+          <Grid className="h-3.5 w-3.5" />
         </button>
         <button
           type="button"
           onClick={() => setShowLabels((v) => !v)}
           title="Bật/tắt nhãn tên điểm & số đo"
-          className={`rounded-md p-1.5 transition ${
+          className={`rounded p-1 transition ${
             showLabels ? 'bg-emerald-500/20 text-emerald-400' : 'text-slate-400 hover:text-white'
           }`}
         >
-          <Tag className="h-4 w-4" />
+          <Tag className="h-3.5 w-3.5" />
         </button>
 
         {(onToggleMaximize || onHidePanel) && (
-          <div className="mx-0.5 h-4 w-px bg-slate-700/80" />
+          <div className="mx-0.5 h-3.5 w-px bg-slate-700/80" />
         )}
 
         {onToggleMaximize && (
@@ -1121,13 +1148,13 @@ export default function GeometryCanvas({
             type="button"
             onClick={onToggleMaximize}
             title={isMaximized ? 'Thu nhỏ về bố cục chia ô' : 'Phóng to toàn khung ô Hình vẽ'}
-            className={`rounded-md p-1.5 transition ${
+            className={`rounded p-1 transition ${
               isMaximized
                 ? 'bg-amber-500/25 text-amber-300 hover:bg-amber-500/35'
                 : 'text-slate-200 hover:bg-slate-800 hover:text-white'
             }`}
           >
-            {isMaximized ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+            {isMaximized ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
           </button>
         )}
 
@@ -1136,9 +1163,9 @@ export default function GeometryCanvas({
             type="button"
             onClick={onHidePanel}
             title="Ẩn ô Hình vẽ"
-            className="rounded-md p-1.5 text-slate-300 transition hover:bg-rose-500/20 hover:text-rose-300"
+            className="rounded p-1 text-amber-300 transition hover:bg-slate-800 hover:text-white"
           >
-            <X className="h-4 w-4" />
+            <Eye className="h-3.5 w-3.5" />
           </button>
         )}
       </div>
