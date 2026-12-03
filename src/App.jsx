@@ -18,7 +18,11 @@ import {
   MessageSquareQuote,
   FileText,
   Scale,
-  X
+  X,
+  Maximize2,
+  Minimize2,
+  EyeOff,
+  LayoutGrid
 } from 'lucide-react';
 import GeometryCanvas from './components/GeometryCanvas.jsx';
 import DraftStudioDrawer from './components/DraftStudioDrawer.jsx';
@@ -197,6 +201,63 @@ export default function App() {
     setFontScale(nextScale);
     localStorage.setItem('toan_hinh_font_scale', nextScale);
   }, []);
+
+  // Quản lý Bật/Tắt & Phóng to/Thu nhỏ chủ động cho 4 ô: Đề bài, GT - KL, Hình vẽ, Lời giải
+  const [visiblePanels, setVisiblePanels] = useState({
+    problem: true,
+    gtkl: true,
+    canvas: true,
+    solution: true
+  });
+  const [maximizedPanel, setMaximizedPanel] = useState(null); // 'problem' | 'gtkl' | 'canvas' | 'solution' | null
+
+  const togglePanelVisibility = useCallback((panelKey) => {
+    setVisiblePanels((prev) => {
+      const nextVal = !prev[panelKey];
+      const nextState = { ...prev, [panelKey]: nextVal };
+      const activeCount = Object.values(nextState).filter(Boolean).length;
+      if (activeCount === 0) {
+        return prev; // Luôn giữ tối thiểu 1 ô hiển thị
+      }
+      return nextState;
+    });
+    setMaximizedPanel((cur) => (cur === panelKey ? null : cur));
+  }, []);
+
+  const hideSinglePanel = useCallback((panelKey) => {
+    setVisiblePanels((prev) => {
+      const nextState = { ...prev, [panelKey]: false };
+      const activeCount = Object.values(nextState).filter(Boolean).length;
+      if (activeCount === 0) return prev;
+      return nextState;
+    });
+    setMaximizedPanel((cur) => (cur === panelKey ? null : cur));
+  }, []);
+
+  const togglePanelMaximize = useCallback((panelKey) => {
+    setVisiblePanels((prev) => ({ ...prev, [panelKey]: true }));
+    setMaximizedPanel((cur) => (cur === panelKey ? null : panelKey));
+  }, []);
+
+  const resetAllPanels = useCallback(() => {
+    setVisiblePanels({
+      problem: true,
+      gtkl: true,
+      canvas: true,
+      solution: true
+    });
+    setMaximizedPanel(null);
+  }, []);
+
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape' && maximizedPanel) {
+        setMaximizedPanel(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [maximizedPanel]);
 
   const scaleClasses = useMemo(() => {
     if (fontScale === 'normal') {
@@ -836,38 +897,139 @@ export default function App() {
         </div>
       </header>
 
-      {/* Khung chính 2 hàng x 2 cột:
+      {/* Khung chính 4 ô linh hoạt (Bật/Tắt từng ô, Phóng to toàn khung / Thu nhỏ):
           Hàng 1: [ Đề bài ] | [ GT - KL ]
           Hàng 2: [ Hình vẽ ] | [ Lời giải ] */}
-      <main className="mx-auto flex w-full max-w-[1680px] flex-1 flex-col gap-2.5 p-2.5 sm:px-4 lg:min-h-0">
-        {/* HÀNG 1: ĐỀ BÀI | GT - KL */}
-        <div className={`grid shrink-0 grid-cols-1 gap-2.5 ${scaleClasses.topRowHeight} lg:grid-cols-2`}>
-          {/* Ô 1: Đề bài */}
-          <section className="flex min-h-[120px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow">
-            <div className="flex shrink-0 items-center justify-between border-b border-slate-800/90 bg-slate-900/70 px-3.5 py-1.5">
+      <main className="mx-auto flex w-full max-w-[1680px] flex-1 flex-col gap-2 p-2 sm:px-4 lg:min-h-0">
+        {/* Thanh điều khiển hiển thị 4 ô nhanh cho Tivi & Điện thoại */}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 rounded-xl border border-slate-800/90 bg-[#0f172a]/90 px-2.5 py-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 hidden text-xs font-semibold text-slate-400 sm:inline">
+              Hiển thị khung:
+            </span>
+            {[
+              { key: 'problem', label: 'Đề bài', activeColor: 'border-sky-500/60 bg-sky-500/15 text-sky-300' },
+              { key: 'gtkl', label: 'GT - KL', activeColor: 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300' },
+              { key: 'canvas', label: 'Hình vẽ', activeColor: 'border-amber-500/60 bg-amber-500/15 text-amber-300' },
+              { key: 'solution', label: 'Lời giải', activeColor: 'border-indigo-500/60 bg-indigo-500/15 text-indigo-300' }
+            ].map((item) => {
+              const isOn = maximizedPanel ? maximizedPanel === item.key : visiblePanels[item.key];
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => {
+                    if (maximizedPanel && maximizedPanel !== item.key) {
+                      setMaximizedPanel(item.key);
+                      setVisiblePanels((prev) => ({ ...prev, [item.key]: true }));
+                    } else {
+                      togglePanelVisibility(item.key);
+                    }
+                  }}
+                  title={isOn ? `Đang bật ô ${item.label} (bấm để ẩn)` : `Đang ẩn ô ${item.label} (bấm để hiện)`}
+                  className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+                    isOn
+                      ? item.activeColor
+                      : 'border-slate-800 bg-slate-900/70 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                  }`}
+                >
+                  {isOn ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {maximizedPanel && (
+              <button
+                type="button"
+                onClick={() => setMaximizedPanel(null)}
+                className="flex items-center gap-1 rounded-lg border border-amber-500/60 bg-amber-500/20 px-2.5 py-1 text-xs font-bold text-amber-200 transition hover:bg-amber-500/30"
+              >
+                <Minimize2 className="h-3.5 w-3.5" />
+                <span>Thu nhỏ về chia ô</span>
+              </button>
+            )}
+
+            {(maximizedPanel || !Object.values(visiblePanels).every(Boolean)) && (
+              <button
+                type="button"
+                onClick={resetAllPanels}
+                className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-semibold text-slate-200 transition hover:bg-slate-700"
+              >
+                <LayoutGrid className="h-3.5 w-3.5 text-emerald-400" />
+                <span>Hiện đủ 4 ô</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Nếu đang phóng to toàn khung 1 ô bất kỳ */}
+        {maximizedPanel === 'problem' && (
+          <section className="flex min-h-[340px] flex-1 flex-col overflow-hidden rounded-xl border border-sky-500/50 bg-[#0f172a] shadow-lg lg:min-h-0">
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-800/90 bg-slate-900/80 px-3.5 py-2">
               <div className={`flex items-center gap-1.5 font-bold uppercase tracking-wide text-sky-400 ${scaleClasses.sectionHeader}`}>
                 <FileText className="h-4 w-4" />
-                <span>Đề bài</span>
+                <span>Đề bài (Phóng to)</span>
               </div>
-              <span className="text-xs font-medium text-slate-300 line-clamp-1">
-                {lesson.title}
-              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => togglePanelMaximize('problem')}
+                  title="Thu nhỏ về bố cục chia ô"
+                  className="flex items-center gap-1 rounded-md border border-amber-500/50 bg-amber-500/20 px-2 py-1 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/30"
+                >
+                  <Minimize2 className="h-3.5 w-3.5" />
+                  <span>Thu nhỏ</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => hideSinglePanel('problem')}
+                  title="Ẩn ô Đề bài"
+                  className="rounded-md p-1 text-slate-300 transition hover:bg-rose-500/20 hover:text-rose-300"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
-            <div className={`flex-1 overflow-y-auto px-3.5 py-2.5 text-slate-100 ${scaleClasses.problemBody}`}>
+            <div className={`flex-1 overflow-y-auto px-5 py-4 text-slate-50 ${scaleClasses.problemBody}`}>
               <MathText text={lesson.problemText} blockEquations={false} />
             </div>
           </section>
+        )}
 
-          {/* Ô 2: GT - KL */}
-          <section className="flex min-h-[120px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow">
-            <div className={`flex shrink-0 items-center gap-1.5 border-b border-slate-800/90 bg-slate-900/70 px-3.5 py-1.5 font-bold uppercase tracking-wide text-emerald-400 ${scaleClasses.sectionHeader}`}>
-              <Scale className="h-4 w-4" />
-              <span>GT - KL</span>
+        {maximizedPanel === 'gtkl' && (
+          <section className="flex min-h-[340px] flex-1 flex-col overflow-hidden rounded-xl border border-emerald-500/50 bg-[#0f172a] shadow-lg lg:min-h-0">
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-800/90 bg-slate-900/80 px-3.5 py-2">
+              <div className={`flex items-center gap-1.5 font-bold uppercase tracking-wide text-emerald-400 ${scaleClasses.sectionHeader}`}>
+                <Scale className="h-4 w-4" />
+                <span>GT - KL (Phóng to)</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => togglePanelMaximize('gtkl')}
+                  title="Thu nhỏ về bố cục chia ô"
+                  className="flex items-center gap-1 rounded-md border border-amber-500/50 bg-amber-500/20 px-2 py-1 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/30"
+                >
+                  <Minimize2 className="h-3.5 w-3.5" />
+                  <span>Thu nhỏ</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => hideSinglePanel('gtkl')}
+                  title="Ẩn ô GT - KL"
+                  className="rounded-md p-1 text-slate-300 transition hover:bg-rose-500/20 hover:text-rose-300"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
-            <div className={`grid flex-1 grid-cols-1 gap-2.5 overflow-y-auto px-3.5 py-2.5 sm:grid-cols-2 ${scaleClasses.gtklBody}`}>
-              <div className="border-b border-slate-800/70 pb-1.5 sm:border-b-0 sm:border-r sm:pb-0 sm:pr-3">
+            <div className={`grid flex-1 grid-cols-1 gap-4 overflow-y-auto px-5 py-4 sm:grid-cols-2 ${scaleClasses.gtklBody}`}>
+              <div className="border-b border-slate-800/70 pb-2 sm:border-b-0 sm:border-r sm:pb-0 sm:pr-4">
                 <div className="font-bold text-sky-400">Giả thiết (GT):</div>
-                <ul className="mt-1 list-disc space-y-1 pl-5 text-slate-100">
+                <ul className="mt-1.5 list-disc space-y-1.5 pl-5 text-slate-50">
                   {(lesson.given || []).map((g, idx) => (
                     <li key={idx}>
                       <MathText text={g} blockEquations={false} />
@@ -875,9 +1037,9 @@ export default function App() {
                   ))}
                 </ul>
               </div>
-              <div className="sm:pl-1">
+              <div className="sm:pl-2">
                 <div className="font-bold text-emerald-400">Kết luận (KL):</div>
-                <ul className="mt-1 list-disc space-y-1 pl-5 text-slate-100">
+                <ul className="mt-1.5 list-disc space-y-1.5 pl-5 text-slate-50">
                   {(lesson.prove || []).map((p, idx) => (
                     <li key={idx}>
                       <MathText text={p} blockEquations={false} />
@@ -887,12 +1049,10 @@ export default function App() {
               </div>
             </div>
           </section>
-        </div>
+        )}
 
-        {/* HÀNG 2: HÌNH VẼ | LỜI GIẢI */}
-        <div className="grid min-h-[380px] flex-1 grid-cols-1 gap-2.5 lg:min-h-0 lg:grid-cols-2">
-          {/* Ô 3: Hình vẽ (luôn hiển thị cố định trọn vẹn hình) */}
-          <section className="flex min-h-[320px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow lg:min-h-0">
+        {maximizedPanel === 'canvas' && (
+          <section className="flex min-h-[360px] flex-1 flex-col overflow-hidden rounded-xl border border-amber-500/50 bg-[#0f172a] shadow-lg lg:min-h-0">
             <GeometryCanvas
               geometry={lesson.geometry}
               mode={mode}
@@ -900,16 +1060,20 @@ export default function App() {
               activeSolveStep={solveStepIdx}
               activeStepConfig={activeStepConfig}
               drawProgress={drawProgress}
+              isMaximized={true}
+              onToggleMaximize={() => togglePanelMaximize('canvas')}
+              onHidePanel={() => hideSinglePanel('canvas')}
             />
           </section>
+        )}
 
-          {/* Ô 4: Lời giải (to rõ chuẩn Tivi & Điện thoại, tự động cuộn) */}
-          <section className="flex min-h-[320px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow lg:min-h-0">
-            <div className="flex shrink-0 items-center justify-between border-b border-slate-800/90 bg-slate-900/70 px-3.5 py-1.5">
+        {maximizedPanel === 'solution' && (
+          <section className="flex min-h-[360px] flex-1 flex-col overflow-hidden rounded-xl border border-indigo-500/50 bg-[#0f172a] shadow-lg lg:min-h-0">
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-800/90 bg-slate-900/80 px-3.5 py-2">
               <div className="flex items-center gap-1.5">
                 <ListChecks className="h-4 w-4 text-emerald-400" />
                 <h2 className={`font-bold uppercase tracking-wide text-white ${scaleClasses.sectionHeader}`}>
-                  Lời giải chi tiết
+                  Lời giải chi tiết (Phóng to)
                 </h2>
               </div>
 
@@ -937,12 +1101,29 @@ export default function App() {
                   <Eye className="h-3.5 w-3.5 text-emerald-400" />
                   <span>{showAllSolution ? 'Theo từng bước' : 'Hiện tất cả'}</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => togglePanelMaximize('solution')}
+                  title="Thu nhỏ về bố cục chia ô"
+                  className="flex items-center gap-1 rounded-md border border-amber-500/50 bg-amber-500/20 px-2 py-1 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/30"
+                >
+                  <Minimize2 className="h-3.5 w-3.5" />
+                  <span>Thu nhỏ</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => hideSinglePanel('solution')}
+                  title="Ẩn ô Lời giải"
+                  className="rounded-md p-1 text-slate-300 transition hover:bg-rose-500/20 hover:text-rose-300"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
             </div>
 
             <div
               ref={solutionScrollRef}
-              className="flex-1 space-y-2 overflow-y-auto px-3.5 py-2.5"
+              className="flex-1 space-y-2.5 overflow-y-auto px-5 py-3.5"
             >
               {visibleSolutionSteps.length === 0 ? (
                 <div className="flex h-full min-h-[180px] flex-col items-center justify-center rounded-lg border border-dashed border-slate-800 p-4 text-center">
@@ -966,7 +1147,7 @@ export default function App() {
                         setSolveStepIdx(idx);
                         jumpToGlobalStep(totalDrawSteps + idx);
                       }}
-                      className={`cursor-pointer rounded-lg border px-3 py-2 transition ${
+                      className={`cursor-pointer rounded-lg border px-3.5 py-2.5 transition ${
                         isActive
                           ? 'border-emerald-500/80 bg-emerald-950/45 text-white shadow-sm'
                           : 'border-transparent bg-slate-900/60 text-slate-100 hover:border-slate-700/80 hover:bg-slate-900'
@@ -981,7 +1162,240 @@ export default function App() {
               )}
             </div>
           </section>
-        </div>
+        )}
+
+        {/* Chế độ lưới đa ô tự động co giãn theo các ô đang bật */}
+        {!maximizedPanel && (
+          <>
+            {/* HÀNG 1: ĐỀ BÀI | GT - KL (tự ẩn khi tắt cả 2 ô; tự giãn full nếu tắt 1 trong 2) */}
+            {(visiblePanels.problem || visiblePanels.gtkl) && (
+              <div
+                className={`grid gap-2.5 ${
+                  visiblePanels.problem && visiblePanels.gtkl
+                    ? 'grid-cols-1 lg:grid-cols-2'
+                    : 'grid-cols-1'
+                } ${
+                  visiblePanels.canvas || visiblePanels.solution
+                    ? `shrink-0 ${scaleClasses.topRowHeight}`
+                    : 'min-h-[340px] flex-1 lg:min-h-0'
+                }`}
+              >
+                {/* Ô 1: Đề bài */}
+                {visiblePanels.problem && (
+                  <section className="flex min-h-[120px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow">
+                    <div className="flex shrink-0 items-center justify-between border-b border-slate-800/90 bg-slate-900/70 px-3.5 py-1.5">
+                      <div className={`flex items-center gap-1.5 font-bold uppercase tracking-wide text-sky-400 ${scaleClasses.sectionHeader}`}>
+                        <FileText className="h-4 w-4" />
+                        <span>Đề bài</span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="hidden text-xs font-medium text-slate-400 line-clamp-1 xl:inline">
+                          {lesson.title}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => togglePanelMaximize('problem')}
+                          title="Phóng to toàn khung ô Đề bài"
+                          className="rounded-md p-1 text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                        >
+                          <Maximize2 className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => hideSinglePanel('problem')}
+                          title="Ẩn ô Đề bài"
+                          className="rounded-md p-1 text-slate-300 transition hover:bg-rose-500/20 hover:text-rose-300"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                    <div className={`flex-1 overflow-y-auto px-3.5 py-2.5 text-slate-100 ${scaleClasses.problemBody}`}>
+                      <MathText text={lesson.problemText} blockEquations={false} />
+                    </div>
+                  </section>
+                )}
+
+                {/* Ô 2: GT - KL */}
+                {visiblePanels.gtkl && (
+                  <section className="flex min-h-[120px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow">
+                    <div className="flex shrink-0 items-center justify-between border-b border-slate-800/90 bg-slate-900/70 px-3.5 py-1.5">
+                      <div className={`flex items-center gap-1.5 font-bold uppercase tracking-wide text-emerald-400 ${scaleClasses.sectionHeader}`}>
+                        <Scale className="h-4 w-4" />
+                        <span>GT - KL</span>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => togglePanelMaximize('gtkl')}
+                          title="Phóng to toàn khung ô GT - KL"
+                          className="rounded-md p-1 text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                        >
+                          <Maximize2 className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => hideSinglePanel('gtkl')}
+                          title="Ẩn ô GT - KL"
+                          className="rounded-md p-1 text-slate-300 transition hover:bg-rose-500/20 hover:text-rose-300"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                    <div className={`grid flex-1 grid-cols-1 gap-2.5 overflow-y-auto px-3.5 py-2.5 sm:grid-cols-2 ${scaleClasses.gtklBody}`}>
+                      <div className="border-b border-slate-800/70 pb-1.5 sm:border-b-0 sm:border-r sm:pb-0 sm:pr-3">
+                        <div className="font-bold text-sky-400">Giả thiết (GT):</div>
+                        <ul className="mt-1 list-disc space-y-1 pl-5 text-slate-100">
+                          {(lesson.given || []).map((g, idx) => (
+                            <li key={idx}>
+                              <MathText text={g} blockEquations={false} />
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                      <div className="sm:pl-1">
+                        <div className="font-bold text-emerald-400">Kết luận (KL):</div>
+                        <ul className="mt-1 list-disc space-y-1 pl-5 text-slate-100">
+                          {(lesson.prove || []).map((p, idx) => (
+                            <li key={idx}>
+                              <MathText text={p} blockEquations={false} />
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    </div>
+                  </section>
+                )}
+              </div>
+            )}
+
+            {/* HÀNG 2: HÌNH VẼ | LỜI GIẢI (tự động bung cao 100% khi ẩn Hàng 1; tự giãn full ngang nếu ẩn 1 ô) */}
+            {(visiblePanels.canvas || visiblePanels.solution) && (
+              <div
+                className={`grid min-h-[360px] flex-1 gap-2.5 lg:min-h-0 ${
+                  visiblePanels.canvas && visiblePanels.solution
+                    ? 'grid-cols-1 lg:grid-cols-2'
+                    : 'grid-cols-1'
+                }`}
+              >
+                {/* Ô 3: Hình vẽ */}
+                {visiblePanels.canvas && (
+                  <section className="flex min-h-[320px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow lg:min-h-0">
+                    <GeometryCanvas
+                      geometry={lesson.geometry}
+                      mode={mode}
+                      activeDrawStep={drawStepIdx}
+                      activeSolveStep={solveStepIdx}
+                      activeStepConfig={activeStepConfig}
+                      drawProgress={drawProgress}
+                      isMaximized={false}
+                      onToggleMaximize={() => togglePanelMaximize('canvas')}
+                      onHidePanel={() => hideSinglePanel('canvas')}
+                    />
+                  </section>
+                )}
+
+                {/* Ô 4: Lời giải */}
+                {visiblePanels.solution && (
+                  <section className="flex min-h-[320px] flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0f172a] shadow lg:min-h-0">
+                    <div className="flex shrink-0 items-center justify-between border-b border-slate-800/90 bg-slate-900/70 px-3.5 py-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <ListChecks className="h-4 w-4 text-emerald-400" />
+                        <h2 className={`font-bold uppercase tracking-wide text-white ${scaleClasses.sectionHeader}`}>
+                          Lời giải chi tiết
+                        </h2>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-semibold text-slate-300">
+                          {showAllSolution
+                            ? `${totalSolveSteps} / ${totalSolveSteps}`
+                            : `${mode === 'solve' ? Math.max(0, solveStepIdx + 1) : 0} / ${totalSolveSteps}`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextShowAll = !showAllSolution;
+                            setShowAllSolution(nextShowAll);
+                            if (nextShowAll) {
+                              setMode('solve');
+                              setDrawProgress(1);
+                              if (totalSolveSteps > 0 && solveStepIdx < 0) {
+                                setSolveStepIdx(totalSolveSteps - 1);
+                              }
+                            }
+                          }}
+                          className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-semibold text-slate-100 transition hover:bg-slate-700"
+                        >
+                          <Eye className="h-3.5 w-3.5 text-emerald-400" />
+                          <span>{showAllSolution ? 'Theo từng bước' : 'Hiện tất cả'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => togglePanelMaximize('solution')}
+                          title="Phóng to toàn khung ô Lời giải"
+                          className="rounded-md p-1 text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                        >
+                          <Maximize2 className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => hideSinglePanel('solution')}
+                          title="Ẩn ô Lời giải"
+                          className="rounded-md p-1 text-slate-300 transition hover:bg-rose-500/20 hover:text-rose-300"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div
+                      ref={solutionScrollRef}
+                      className="flex-1 space-y-2 overflow-y-auto px-3.5 py-2.5"
+                    >
+                      {visibleSolutionSteps.length === 0 ? (
+                        <div className="flex h-full min-h-[180px] flex-col items-center justify-center rounded-lg border border-dashed border-slate-800 p-4 text-center">
+                          <p className={`font-semibold text-slate-200 ${scaleClasses.solutionBody}`}>
+                            Đang ở giai đoạn dựng hình từng bước
+                          </p>
+                          <p className="mt-1.5 max-w-lg text-sm text-slate-400">
+                            Bấm "Tự động giảng" để xem dựng hình và lời giải xuất hiện đồng bộ, hoặc bấm "Hiện tất cả" để xem ngay toàn bộ lời giải.
+                          </p>
+                        </div>
+                      ) : (
+                        visibleSolutionSteps.map((step, idx) => {
+                          const isActive = mode === 'solve' && solveStepIdx === idx;
+                          return (
+                            <div
+                              key={idx}
+                              ref={isActive ? activeStepRef : null}
+                              onClick={() => {
+                                setMode('solve');
+                                setDrawProgress(1);
+                                setSolveStepIdx(idx);
+                                jumpToGlobalStep(totalDrawSteps + idx);
+                              }}
+                              className={`cursor-pointer rounded-lg border px-3 py-2 transition ${
+                                isActive
+                                  ? 'border-emerald-500/80 bg-emerald-950/45 text-white shadow-sm'
+                                  : 'border-transparent bg-slate-900/60 text-slate-100 hover:border-slate-700/80 hover:bg-slate-900'
+                              }`}
+                            >
+                              <div className={`min-w-0 ${scaleClasses.solutionBody}`}>
+                                <MathText text={step.lineText} blockEquations={true} />
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </section>
+                )}
+              </div>
+            )}
+          </>
+        )}
       </main>
 
       {/* Cụm điều khiển cố định phía dưới gồm 3 phần theo đúng bố cục yêu cầu:

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ZoomIn, ZoomOut, RotateCcw, Grid, Tag } from 'lucide-react';
+import { ZoomIn, ZoomOut, RotateCcw, Grid, Tag, Maximize2, Minimize2, X } from 'lucide-react';
 
 const COLOR_MAP = {
   main: '#e2e8f0',
@@ -947,10 +947,16 @@ export default function GeometryCanvas({
   activeDrawStep = 0,
   activeSolveStep = -1,
   activeStepConfig = null,
-  drawProgress = 1
+  drawProgress = 1,
+  isMaximized = false,
+  onToggleMaximize = null,
+  onHidePanel = null
 }) {
   const canvasRef = useRef(null);
   const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [isPanning, setIsPanning] = useState(false);
+  const panStartRef = useRef({ x: 0, y: 0, origX: 0, origY: 0 });
   const [showGrid, setShowGrid] = useState(true);
   const [showLabels, setShowLabels] = useState(true);
 
@@ -974,6 +980,9 @@ export default function GeometryCanvas({
       const ctx = canvas.getContext('2d');
       ctx.save();
       ctx.scale(dpr, dpr);
+      ctx.fillStyle = '#090f1d';
+      ctx.fillRect(0, 0, W, H);
+      ctx.translate(pan.x, pan.y);
       renderGeometryScene(ctx, W, H, {
         geometry,
         mode,
@@ -992,58 +1001,146 @@ export default function GeometryCanvas({
     const ro = new ResizeObserver(render);
     ro.observe(parent);
     return () => ro.disconnect();
-  }, [geometry, mode, activeDrawStep, activeSolveStep, activeStepConfig, drawProgress, zoom, showGrid, showLabels]);
+  }, [geometry, mode, activeDrawStep, activeSolveStep, activeStepConfig, drawProgress, zoom, pan, showGrid, showLabels]);
+
+  const handlePointerDown = (e) => {
+    if (e.button !== 0) return;
+    setIsPanning(true);
+    panStartRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      origX: pan.x,
+      origY: pan.y
+    };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+
+  const handlePointerMove = (e) => {
+    if (!isPanning) return;
+    const dx = e.clientX - panStartRef.current.x;
+    const dy = e.clientY - panStartRef.current.y;
+    setPan({
+      x: panStartRef.current.origX + dx,
+      y: panStartRef.current.origY + dy
+    });
+  };
+
+  const handlePointerUp = () => {
+    setIsPanning(false);
+  };
+
+  const handleWheel = (e) => {
+    if (!e.ctrlKey && !e.metaKey && Math.abs(e.deltaY) < 4) return;
+    const delta = e.deltaY < 0 ? 0.12 : -0.12;
+    setZoom((z) => Math.min(2.6, Math.max(0.55, +(z + delta).toFixed(2))));
+  };
 
   return (
-    <div className="relative w-full h-full overflow-hidden rounded-xl bg-slate-950 border border-slate-800/80 select-none">
+    <div
+      className={`relative w-full h-full overflow-hidden rounded-xl bg-slate-950 border border-slate-800/80 select-none ${
+        isPanning ? 'cursor-grabbing' : 'cursor-grab'
+      }`}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerUp}
+      onWheel={handleWheel}
+    >
       <canvas ref={canvasRef} className="w-full h-full block" />
 
-      <div className="absolute top-2.5 right-2.5 flex items-center gap-1 bg-slate-900/85 backdrop-blur-md border border-slate-700/70 rounded-lg p-1 shadow-lg">
+      {/* Nhãn góc trái trên */}
+      <div className="pointer-events-none absolute top-2.5 left-3 flex items-center gap-1.5 rounded-lg border border-slate-800/80 bg-slate-900/80 px-2.5 py-1 text-xs font-bold uppercase tracking-wide text-amber-400 backdrop-blur-md">
+        <span>Hình vẽ</span>
+        {zoom !== 1 && (
+          <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-200">
+            {Math.round(zoom * 100)}%
+          </span>
+        )}
+      </div>
+
+      {/* Thanh công cụ góc phải trên: Zoom, Lưới, Nhãn, Phóng to toàn khung, Ẩn ô */}
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        className="absolute top-2.5 right-2.5 flex flex-wrap items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-900/90 p-1 shadow-lg backdrop-blur-md"
+      >
         <button
           type="button"
-          onClick={() => setZoom((z) => Math.min(2.2, +(z + 0.15).toFixed(2)))}
-          title="Phóng to"
-          className="p-1.5 rounded-md text-slate-300 hover:text-white hover:bg-slate-800 transition"
+          onClick={() => setZoom((z) => Math.min(2.6, +(z + 0.15).toFixed(2)))}
+          title="Phóng to hình vẽ"
+          className="rounded-md p-1.5 text-slate-200 transition hover:bg-slate-800 hover:text-white"
         >
-          <ZoomIn className="w-3.5 h-3.5" />
+          <ZoomIn className="h-4 w-4" />
         </button>
         <button
           type="button"
-          onClick={() => setZoom((z) => Math.max(0.6, +(z - 0.15).toFixed(2)))}
-          title="Thu nhỏ"
-          className="p-1.5 rounded-md text-slate-300 hover:text-white hover:bg-slate-800 transition"
+          onClick={() => setZoom((z) => Math.max(0.55, +(z - 0.15).toFixed(2)))}
+          title="Thu nhỏ hình vẽ"
+          className="rounded-md p-1.5 text-slate-200 transition hover:bg-slate-800 hover:text-white"
         >
-          <ZoomOut className="w-3.5 h-3.5" />
+          <ZoomOut className="h-4 w-4" />
         </button>
         <button
           type="button"
-          onClick={() => setZoom(1)}
-          title="Căn vừa khung"
-          className="p-1.5 rounded-md text-slate-300 hover:text-white hover:bg-slate-800 transition"
+          onClick={() => {
+            setZoom(1);
+            setPan({ x: 0, y: 0 });
+          }}
+          title="Căn vừa khung (100%)"
+          className="rounded-md p-1.5 text-slate-200 transition hover:bg-slate-800 hover:text-white"
         >
-          <RotateCcw className="w-3.5 h-3.5" />
+          <RotateCcw className="h-4 w-4" />
         </button>
-        <div className="w-px h-4 bg-slate-700/80 mx-0.5" />
+        <div className="mx-0.5 h-4 w-px bg-slate-700/80" />
         <button
           type="button"
           onClick={() => setShowGrid((v) => !v)}
           title="Bật/tắt lưới ô ly"
-          className={`p-1.5 rounded-md transition ${
-            showGrid ? 'text-sky-400 bg-sky-500/15' : 'text-slate-400 hover:text-white'
+          className={`rounded-md p-1.5 transition ${
+            showGrid ? 'bg-sky-500/20 text-sky-400' : 'text-slate-400 hover:text-white'
           }`}
         >
-          <Grid className="w-3.5 h-3.5" />
+          <Grid className="h-4 w-4" />
         </button>
         <button
           type="button"
           onClick={() => setShowLabels((v) => !v)}
           title="Bật/tắt nhãn tên điểm & số đo"
-          className={`p-1.5 rounded-md transition ${
-            showLabels ? 'text-emerald-400 bg-emerald-500/15' : 'text-slate-400 hover:text-white'
+          className={`rounded-md p-1.5 transition ${
+            showLabels ? 'bg-emerald-500/20 text-emerald-400' : 'text-slate-400 hover:text-white'
           }`}
         >
-          <Tag className="w-3.5 h-3.5" />
+          <Tag className="h-4 w-4" />
         </button>
+
+        {(onToggleMaximize || onHidePanel) && (
+          <div className="mx-0.5 h-4 w-px bg-slate-700/80" />
+        )}
+
+        {onToggleMaximize && (
+          <button
+            type="button"
+            onClick={onToggleMaximize}
+            title={isMaximized ? 'Thu nhỏ về bố cục chia ô' : 'Phóng to toàn khung ô Hình vẽ'}
+            className={`rounded-md p-1.5 transition ${
+              isMaximized
+                ? 'bg-amber-500/25 text-amber-300 hover:bg-amber-500/35'
+                : 'text-slate-200 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            {isMaximized ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+          </button>
+        )}
+
+        {onHidePanel && (
+          <button
+            type="button"
+            onClick={onHidePanel}
+            title="Ẩn ô Hình vẽ"
+            className="rounded-md p-1.5 text-slate-300 transition hover:bg-rose-500/20 hover:text-rose-300"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        )}
       </div>
     </div>
   );
