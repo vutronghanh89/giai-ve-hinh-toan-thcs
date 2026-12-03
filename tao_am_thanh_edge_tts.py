@@ -1,143 +1,142 @@
 import asyncio
 import json
 import os
-import re
-import zipfile
+import subprocess
+import sys
 import edge_tts
 
-# Giọng nữ miền Bắc chuẩn: vi-VN-HoaiMyNeural
 VOICE = "vi-VN-HoaiMyNeural"
-RATE = "-4%"
-
-BITRATES_V1_L3 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0]
-BITRATES_V2_L3 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0]
-SAMPLERATES = {
-    3: [44100, 48000, 32000],
-    2: [22050, 24000, 16000],
-    0: [11025, 12050, 8000],
-}
+RATE = "+0%"
+CONCURRENCY = 4
 
 
-def chuan_hoa_loi_doc(text: str) -> str:
-    """Chuyển ký hiệu toán học & LaTeX sang lời đọc tự nhiên tiếng Việt."""
-    s = str(text or "")
-    s = s.replace("$", "")
-    s = re.sub(r"\\dfrac\{([^{}]+)\}\{([^{}]+)\}", r"\1 phần \2", s)
-    s = re.sub(r"\\frac\{([^{}]+)\}\{([^{}]+)\}", r"\1 phần \2", s)
-    s = re.sub(r"\\sqrt\{([^{}]+)\}", r"căn bậc hai của \1", s)
-    s = re.sub(r"\\widehat\{([^{}]+)\}", r"góc \1", s)
-    s = s.replace("\\triangle", "tam giác ").replace("△", "tam giác ")
-    s = s.replace("\\perp", " vuông góc với ").replace("⊥", " vuông góc với ")
-    s = s.replace("\\parallel", " song song với ").replace("∥", " song song với ")
-    s = s.replace("∠", "góc ")
-    s = s.replace("\\Rightarrow", "suy ra ").replace("⇒", "suy ra ")
-    s = s.replace("\\Leftrightarrow", "khi và chỉ khi ").replace("⇔", "khi và chỉ khi ")
-    s = s.replace("^\\circ", " độ ").replace("°", " độ ")
-    s = s.replace("=", " bằng ")
-    s = re.sub(r"\b([A-Z])([A-Z])([A-Z])\b", r"\1 \2 \3", s)
-    s = re.sub(r"\b([A-Z])([A-Z])\b", r"\1 \2", s)
-    return re.sub(r"\s+", " ", s).strip()
+def get_audio_duration(file_path):
+    try:
+        cmd = [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            file_path,
+        ]
+        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        return float(result.stdout.strip())
+    except Exception:
+        return None
 
 
-def tach_khung_mp3_va_thoi_luong(mp3_bytes: bytes):
-    """Tách các frame MP3 chuẩn và tính chính xác tuyệt đối thời lượng (giây)."""
-    pos = 0
-    if mp3_bytes[:3] == b"ID3":
-        size = (
-            ((mp3_bytes[6] & 0x7F) << 21)
-            | ((mp3_bytes[7] & 0x7F) << 14)
-            | ((mp3_bytes[8] & 0x7F) << 7)
-            | (mp3_bytes[9] & 0x7F)
-        )
-        pos = 10 + size
-
-    frames = []
-    total_samples = 0
-    sr_used = 24000
-
-    while pos + 4 <= len(mp3_bytes):
-        if mp3_bytes[pos] == 0xFF and (mp3_bytes[pos + 1] & 0xE0) == 0xE0:
-            b1, b2 = mp3_bytes[pos + 1], mp3_bytes[pos + 2]
-            ver = (b1 >> 3) & 0x03
-            layer = (b1 >> 1) & 0x03
-            br_idx = (b2 >> 4) & 0x0F
-            sr_idx = (b2 >> 2) & 0x03
-            pad = (b2 >> 1) & 0x01
-            if ver in SAMPLERATES and layer == 1 and 0 < br_idx < 15 and sr_idx < 3:
-                sr = SAMPLERATES[ver][sr_idx]
-                br = (BITRATES_V1_L3[br_idx] if ver == 3 else BITRATES_V2_L3[br_idx]) * 1000
-                samples = 1152 if ver == 3 else 576
-                frame_len = int((samples // 8) * br // sr + pad)
-                if frame_len > 0 and pos + frame_len <= len(mp3_bytes):
-                    frames.append(mp3_bytes[pos : pos + frame_len])
-                    total_samples += samples
-                    sr_used = sr
-                    pos += frame_len
-                    continue
-        pos += 1
-
-    return frames, (total_samples / sr_used)
+async def synthesize_step(idx, total, text, step_file, sem):
+    async with sem:
+        for attempt in range(1, 5):
+            try:
+                communicate = edge_tts.Communicate(text, VOICE, rate=RATE)
+                await communicate.save(step_file)
+                if os.path.exists(step_file) and os.path.getsize(step_file) > 100:
+                    print(f"  [OK] Buoc {idx + 1}/{total}")
+                    return True
+            except Exception as err:
+                print(f"  [!] Thu lai buoc {idx + 1}/{total} (lan {attempt}): {err}")
+                await asyncio.sleep(0.5 * attempt)
+        return False
 
 
-async def tao_goi_bai_giang_1_file_am_thanh(data_json_path: str = "data.json"):
-    with open(data_json_path, "r", encoding="utf-8") as f:
-        data = json.load(f)
+async def main():
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    data_path = os.path.join(base_dir, "data.json")
+    audio_dir = os.path.join(base_dir, "audio")
+    os.makedirs(audio_dir, exist_ok=True)
+
+    if not os.path.exists(data_path):
+        print("Khong tim thay data.json!")
+        sys.exit(1)
+
+    with open(data_path, "r", encoding="utf-8") as f:
+        lesson = json.load(f)
 
     steps = []
-    for st in data.get("drawingSteps", []):
-        steps.append(st.get("voiceExplanation") or st.get("caption") or "")
-    for st in data.get("solutionSteps", []):
-        steps.append(st.get("voiceExplanation") or st.get("lineText") or "")
+    for s in lesson.get("drawingSteps", []):
+        steps.append(s.get("voiceExplanation") or s.get("caption") or "")
+    for s in lesson.get("solutionSteps", []):
+        steps.append(s.get("voiceExplanation") or s.get("lineText") or "")
 
-    os.makedirs("audio", exist_ok=True)
-    all_frames = []
-    audio_timeline = []
-    cursor_sec = 0.0
+    total = len(steps)
+    print(f"Dang tao am thanh song song {CONCURRENCY} luong cho {total} buoc...")
 
-    for idx, raw_text in enumerate(steps):
-        speech = chuan_hoa_loi_doc(raw_text)
-        tmp_mp3 = f"audio/_tmp_{idx}.mp3"
-        print(f"[{idx + 1}/{len(steps)}] Đang đọc: {speech}")
-        comm = edge_tts.Communicate(speech, VOICE, rate=RATE)
-        await comm.save(tmp_mp3)
+    sem = asyncio.Semaphore(CONCURRENCY)
+    step_files = []
+    tasks = []
+    for idx, text in enumerate(steps):
+        step_file = os.path.join(audio_dir, f"step_{idx:02d}.mp3")
+        step_files.append(step_file)
+        clean_text = text.strip() or "Tiếp theo."
+        tasks.append(synthesize_step(idx, total, clean_text, step_file, sem))
 
-        with open(tmp_mp3, "rb") as f:
-            mp3_bytes = f.read()
-        os.remove(tmp_mp3)
+    results = await asyncio.gather(*tasks)
+    if not all(results):
+        print("Co buoc tao am thanh that bai. Vui long kiem tra mang va chay lai!")
+        sys.exit(1)
 
-        frames, dur = tach_khung_mp3_va_thoi_luong(mp3_bytes)
-        start_sec = round(cursor_sec, 3)
-        cursor_sec += dur
-        end_sec = round(cursor_sec, 3)
+    timeline = []
+    current_time = 0.0
+    for idx, step_file in enumerate(step_files):
+        dur = get_audio_duration(step_file) or 3.0
+        timeline.append(
+            {
+                "stepIndex": idx,
+                "start": round(current_time, 3),
+                "end": round(current_time + dur, 3),
+                "duration": round(dur, 3),
+            }
+        )
+        current_time += dur
 
-        all_frames.extend(frames)
-        audio_timeline.append({
-            "stepIndex": idx,
-            "startSec": start_sec,
-            "endSec": end_sec
-        })
+    full_audio_path = os.path.join(audio_dir, "full_audio.mp3")
+    concat_list_path = os.path.join(audio_dir, "concat_list.txt")
+    with open(concat_list_path, "w", encoding="utf-8") as cf:
+        for sf in step_files:
+            safe_sf = sf.replace("\\", "/")
+            cf.write(f"file '{safe_sf}'\n")
 
-    full_mp3_path = os.path.join("audio", "full_audio.mp3")
-    with open(full_mp3_path, "wb") as f:
-        for fr in all_frames:
-            f.write(fr)
+    try:
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+                concat_list_path,
+                "-c",
+                "copy",
+                full_audio_path,
+            ],
+            check=True,
+            capture_output=True,
+        )
+    except Exception:
+        with open(full_audio_path, "wb") as out_f:
+            for sf in step_files:
+                with open(sf, "rb") as in_f:
+                    out_f.write(in_f.read())
 
-    data["hasStaticAudio"] = True
-    data["audioFile"] = "full_audio.mp3"
-    data["audioTimeline"] = audio_timeline
-    data.pop("audioManifest", None)
+    if os.path.exists(concat_list_path):
+        os.remove(concat_list_path)
+    for sf in step_files:
+        if os.path.exists(sf):
+            os.remove(sf)
 
-    with open(data_json_path, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+    lesson["hasStaticAudio"] = True
+    lesson["audioTimeline"] = timeline
+    with open(data_path, "w", encoding="utf-8") as f:
+        json.dump(lesson, f, ensure_ascii=False, indent=2)
 
-    lesson_id = data.get("id") or "bai-giang-hinh-hoc"
-    zip_name = f"{lesson_id}.zip"
-    with zipfile.ZipFile(zip_name, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.write(data_json_path, arcname=f"{lesson_id}/data.json")
-        zf.write(full_mp3_path, arcname=f"{lesson_id}/audio/full_audio.mp3")
-
-    print(f"\nHoàn tất! Đã tạo 1 file duy nhất '{full_mp3_path}' ({cursor_sec:.2f}s) và gói '{zip_name}'.")
+    print("Hoan tat! Da tao audio/full_audio.mp3 va cap nhat data.json.")
 
 
 if __name__ == "__main__":
-    asyncio.run(tao_goi_bai_giang_1_file_am_thanh("data.json"))
+    asyncio.run(main())
