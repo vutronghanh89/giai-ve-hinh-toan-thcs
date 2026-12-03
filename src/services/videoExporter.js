@@ -708,6 +708,7 @@ function createFrameRenderer({
  */
 async function exportFastWebCodecsMp4({
   canvas,
+  ctx,
   drawFrameAtTime,
   audioUrl,
   totalDurationSecFallback,
@@ -727,24 +728,28 @@ async function exportFastWebCodecsMp4({
     'avc1.42001f',
     'avc1.640028'
   ];
+  const accelModes = ['prefer-software', 'no-preference'];
 
   let supportedVideoConfig = null;
-  for (const codec of videoCodecCandidates) {
-    try {
-      const check = await VideoEncoder.isConfigSupported({
-        codec,
-        width: W,
-        height: H,
-        bitrate: 3_000_000,
-        framerate: fps,
-        avc: { format: 'avc' }
-      });
-      if (check?.supported) {
-        supportedVideoConfig = check.config;
-        break;
+  outerLoop: for (const hardwareAcceleration of accelModes) {
+    for (const codec of videoCodecCandidates) {
+      try {
+        const check = await VideoEncoder.isConfigSupported({
+          codec,
+          width: W,
+          height: H,
+          bitrate: 3_000_000,
+          framerate: fps,
+          hardwareAcceleration,
+          avc: { format: 'avc' }
+        });
+        if (check?.supported) {
+          supportedVideoConfig = check.config;
+          break outerLoop;
+        }
+      } catch {
+        // thử cấu hình tiếp theo
       }
-    } catch {
-      // thử codec tiếp theo
     }
   }
 
@@ -840,63 +845,77 @@ async function exportFastWebCodecsMp4({
 
   onProgress?.(8);
 
-  let vError = null;
-  const videoEncoder = new VideoEncoder({
-    output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
-    error: (err) => {
-      vError = err;
-    }
-  });
-  videoEncoder.configure(supportedVideoConfig);
-
-  const totalFrames = Math.max(1, Math.ceil(totalDurationSec * fps));
-  const frameDurationUs = Math.round(1_000_000 / fps);
-
-  for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
-    if (signal?.aborted) {
-      try {
-        videoEncoder.close();
-      } catch {}
-      throw new Error('ABORTED');
-    }
-    if (vError) {
-      try {
-        videoEncoder.close();
-      } catch {}
-      return null;
-    }
-
-    const elapsedSec = frameIdx / fps;
-    drawFrameAtTime(elapsedSec);
-
-    const timestampUs = frameIdx * frameDurationUs;
-    const frame = new VideoFrame(canvas, {
-      timestamp: timestampUs,
-      duration: frameDurationUs
+  let videoEncoder = null;
+  try {
+    let vError = null;
+    videoEncoder = new VideoEncoder({
+      output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
+      error: (err) => {
+        vError = err;
+      }
     });
+    videoEncoder.configure(supportedVideoConfig);
 
-    const isKeyFrame = frameIdx % (fps * 2) === 0;
-    videoEncoder.encode(frame, { keyFrame: isKeyFrame });
-    frame.close();
+    const totalFrames = Math.max(1, Math.ceil(totalDurationSec * fps));
+    const frameDurationUs = Math.round(1_000_000 / fps);
+    const renderCtx = ctx || canvas.getContext('2d', { alpha: false, willReadFrequently: true });
 
-    if (videoEncoder.encodeQueueSize > 8) {
-      await new Promise((r) => setTimeout(r, 4));
-    } else if (frameIdx % 4 === 0) {
-      await new Promise((r) => setTimeout(r, 0));
+    for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
+      if (signal?.aborted) {
+        throw new Error('ABORTED');
+      }
+      if (vError) {
+        throw vError;
+      }
+
+      const elapsedSec = frameIdx / fps;
+      drawFrameAtTime(elapsedSec);
+
+      const timestampUs = frameIdx * frameDurationUs;
+      // Đọc đệm pixel RGBA chuẩn trên CPU để tránh lỗi "Unexpected frame format" từ GPU texture
+      const rgbaBytes = renderCtx.getImageData(0, 0, W, H).data;
+      const frame = new VideoFrame(rgbaBytes, {
+        format: 'RGBA',
+        codedWidth: W,
+        codedHeight: H,
+        timestamp: timestampUs,
+        duration: frameDurationUs
+      });
+
+      const isKeyFrame = frameIdx % (fps * 2) === 0;
+      videoEncoder.encode(frame, { keyFrame: isKeyFrame });
+      frame.close();
+
+      if (videoEncoder.encodeQueueSize > 8) {
+        await new Promise((r) => setTimeout(r, 4));
+      } else if (frameIdx % 4 === 0) {
+        await new Promise((r) => setTimeout(r, 0));
+      }
+
+      if (frameIdx % 3 === 0 || frameIdx === totalFrames - 1) {
+        const pct = Math.min(97, 8 + Math.round(((frameIdx + 1) / totalFrames) * 89));
+        onProgress?.(pct);
+      }
     }
 
-    if (frameIdx % 3 === 0 || frameIdx === totalFrames - 1) {
-      const pct = Math.min(97, 8 + Math.round(((frameIdx + 1) / totalFrames) * 89));
-      onProgress?.(pct);
+    await videoEncoder.flush();
+    if (vError) throw vError;
+    videoEncoder.close();
+    videoEncoder = null;
+
+    const mp4Bytes = muxer.finalize();
+    onProgress?.(100);
+    return new Blob([mp4Bytes], { type: 'video/mp4' });
+  } catch (err) {
+    if (videoEncoder) {
+      try {
+        videoEncoder.close();
+      } catch {}
     }
+    if (err?.message === 'ABORTED') throw err;
+    console.warn('WebCodecs MP4 chuyển sang MediaRecorder dự phòng:', err);
+    return null;
   }
-
-  await videoEncoder.flush();
-  videoEncoder.close();
-
-  const mp4Bytes = muxer.finalize();
-  onProgress?.(100);
-  return new Blob([mp4Bytes], { type: 'video/mp4' });
 }
 
 /**
@@ -1039,7 +1058,7 @@ export async function exportLectureVideo({
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
 
   const drawingSteps = lesson?.drawingSteps || [];
   const solutionSteps = lesson?.solutionSteps || [];
@@ -1064,6 +1083,7 @@ export async function exportLectureVideo({
 
   let videoBlob = await exportFastWebCodecsMp4({
     canvas,
+    ctx,
     drawFrameAtTime,
     audioUrl,
     totalDurationSecFallback,
