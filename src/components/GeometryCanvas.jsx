@@ -721,15 +721,19 @@ export function renderGeometryScene(
       ctx.restore();
     }
 
-    // Nhãn độ dài đoạn thẳng (ví dụ: 6 cm)
+    // Nhãn độ dài đoạn thẳng (ví dụ: 6 cm) - phóng to & viền nền tối rõ nét trên TV/ĐT
     if (showLabels && seg.label && prog >= 0.92) {
       const mx = (p1.x + p2.x) / 2 + (Number(seg.labelDx) || 0);
-      const my = (p1.y + p2.y) / 2 + (Number(seg.labelDy) || -12);
+      const my = (p1.y + p2.y) / 2 + (Number(seg.labelDy) || -14);
       ctx.save();
-      ctx.font = '600 12px Inter, system-ui, sans-serif';
-      ctx.fillStyle = isHighlighted ? '#6ee7b7' : '#bae6fd';
+      ctx.font = '700 15.5px Inter, system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = 'rgba(9, 15, 29, 0.92)';
+      ctx.strokeText(seg.label, mx, my);
+      ctx.fillStyle = isHighlighted ? '#6ee7b7' : '#bae6fd';
       ctx.fillText(seg.label, mx, my);
       ctx.restore();
     }
@@ -812,13 +816,17 @@ export function renderGeometryScene(
 
     if (showLabels && arc.label && prog >= 0.9) {
       const midAng = a1 + diff / 2;
-      const lr = r + 16;
+      const lr = r + 19;
       const lx = v.x + Math.cos(midAng) * lr + (Number(arc.labelDx) || 0);
       const ly = v.y + Math.sin(midAng) * lr + (Number(arc.labelDy) || 0);
-      ctx.font = '600 12px Inter, system-ui, sans-serif';
-      ctx.fillStyle = isHl ? '#6ee7b7' : '#fde047';
+      ctx.font = '700 15.5px Inter, system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = 'rgba(9, 15, 29, 0.92)';
+      ctx.strokeText(arc.label, lx, ly);
+      ctx.fillStyle = isHl ? '#6ee7b7' : '#fde047';
       ctx.fillText(arc.label, lx, ly);
     }
     ctx.restore();
@@ -910,12 +918,16 @@ export function renderGeometryScene(
 
     if (showLabels && pt.label) {
       const lx = pt.x + (Number(pt.dx) || 0);
-      const ly = pt.y + (Number(pt.dy) || -14);
+      const ly = pt.y + (Number(pt.dy) || -16);
       ctx.save();
-      ctx.font = '700 13.5px Inter, system-ui, sans-serif';
-      ctx.fillStyle = isHl ? COLOR_MAP.emerald : '#f1f5f9';
+      ctx.font = '700 17.5px Inter, system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = 'rgba(9, 15, 29, 0.94)';
+      ctx.strokeText(pt.label, lx, ly);
+      ctx.fillStyle = isHl ? COLOR_MAP.emerald : '#f8fafc';
       ctx.fillText(pt.label, lx, ly);
       ctx.restore();
     }
