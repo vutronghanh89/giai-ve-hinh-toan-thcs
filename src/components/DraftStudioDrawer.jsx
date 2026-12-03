@@ -1,17 +1,16 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   X,
   Sparkles,
   ImagePlus,
   Send,
   Volume2,
-  Square,
-  Github,
   Download,
-  CheckCircle2,
-  AlertCircle,
+  UploadCloud,
+  Play,
   Loader2,
-  Play
+  CheckCircle2,
+  AlertCircle
 } from 'lucide-react';
 import {
   generateGeometryAndSolution,
@@ -19,76 +18,56 @@ import {
   generateStepAudioTTS
 } from '../services/geminiService.js';
 import {
+  loadSavedGithubConfig,
   saveLessonDirectToGithub,
   downloadLessonZipBackup
 } from '../services/githubStorageService.js';
+import MathText from './MathText.jsx';
 
 export default function DraftStudioDrawer({
   isOpen,
   onClose,
-  initialLesson,
   apiKey,
-  githubConfig,
-  onApplyLessonToStage,
+  currentLesson,
+  onApplyLesson,
   onOpenSettings
 }) {
-  const [problemInput, setProblemInput] = useState('');
+  const [activeTab, setActiveTab] = useState('create');
+  const [problemText, setProblemText] = useState('');
   const [imageAttachment, setImageAttachment] = useState(null);
-  const [draft, setDraft] = useState(null);
+  const [draft, setDraft] = useState(currentLesson || null);
+  const [chatPrompt, setChatPrompt] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [statusMsg, setStatusMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
 
-  const [grade, setGrade] = useState('Toán 7');
-  const [topic, setTopic] = useState('Hình học phẳng');
-  const [title, setTitle] = useState('');
-
-  const [chatInstruction, setChatInstruction] = useState('');
-  const [isGeneratingJson, setIsGeneratingJson] = useState(false);
-  const [isRefining, setIsRefining] = useState(false);
-
-  const [audioMap, setAudioMap] = useState(() => new Map());
-  const [isGeneratingAudio, setIsGeneratingAudio] = useState(false);
-  const [audioProgressText, setAudioProgressText] = useState('');
-  const audioAbortRef = useRef(null);
-
-  const [isSavingGithub, setIsSavingGithub] = useState(false);
-  const [statusMsg, setStatusMsg] = useState(null);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    if (initialLesson) {
-      setDraft(initialLesson);
-      setProblemInput(initialLesson.problemText || '');
-      setGrade(initialLesson.grade || 'Toán 7');
-      setTopic(initialLesson.topic || 'Hình học phẳng');
-      setTitle(initialLesson.title || '');
-      setAudioMap(new Map());
-      setStatusMsg(null);
-    } else {
-      setDraft(null);
-      setProblemInput('');
-      setImageAttachment(null);
-      setGrade('Toán 7');
-      setTopic('Hình học phẳng');
-      setTitle('');
-      setAudioMap(new Map());
-      setStatusMsg(null);
-    }
-  }, [isOpen, initialLesson]);
+  const [audioEntriesMap, setAudioEntriesMap] = useState(() => new Map());
+  const [generatingAudioIdx, setGeneratingAudioIdx] = useState(-1);
+  const [cooldownSec, setCooldownSec] = useState(0);
+  const abortRef = useRef(null);
 
   const timelineItems = useMemo(() => {
     if (!draft) return [];
-    const draws = (draft.drawingSteps || []).map((st, i) => ({
-      index: i,
-      kind: 'Vẽ',
-      label: st.caption || `Bước vẽ ${i + 1}`,
-      speech: st.voiceExplanation || st.caption || ''
-    }));
-    const solves = (draft.solutionSteps || []).map((st, i) => ({
-      index: draws.length + i,
-      kind: 'Giải',
-      label: st.lineText || `Bước giải ${i + 1}`,
-      speech: st.voiceExplanation || st.lineText || ''
-    }));
-    return [...draws, ...solves];
+    const items = [];
+    (draft.drawingSteps || []).forEach((st, idx) => {
+      items.push({
+        index: items.length,
+        kind: 'draw',
+        label: `Vẽ bước ${idx + 1}`,
+        displayText: st.caption,
+        voiceText: st.voiceExplanation || st.caption
+      });
+    });
+    (draft.solutionSteps || []).forEach((st, idx) => {
+      items.push({
+        index: items.length,
+        kind: 'solve',
+        label: `Giải bước ${idx + 1}`,
+        displayText: st.lineText,
+        voiceText: st.voiceExplanation || st.lineText
+      });
+    });
+    return items;
   }, [draft]);
 
   if (!isOpen) return null;
@@ -99,12 +78,12 @@ export default function DraftStudioDrawer({
     const reader = new FileReader();
     reader.onload = () => {
       const dataUrl = String(reader.result || '');
-      const commaIdx = dataUrl.indexOf(',');
-      if (commaIdx !== -1) {
+      const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
+      if (match) {
         setImageAttachment({
           name: file.name,
-          mimeType: file.type || 'image/png',
-          base64: dataUrl.slice(commaIdx + 1),
+          mimeType: match[1],
+          base64: match[2],
           previewUrl: dataUrl
         });
       }
@@ -112,391 +91,480 @@ export default function DraftStudioDrawer({
     reader.readAsDataURL(file);
   };
 
-  const handleGenerateDraft = async () => {
+  const handleGenerate = async () => {
     if (!apiKey) {
-      setStatusMsg({ type: 'error', text: 'Thầy chưa nhập Gemini API Key. Hãy mở Cài đặt để nhập khóa trước nhé.' });
-      onOpenSettings?.();
+      setErrorMsg('Chưa nhập Gemini API Key. Vui lòng mở Cài đặt để dán API Key trước.');
       return;
     }
-    if (!problemInput.trim() && !imageAttachment) {
-      setStatusMsg({ type: 'error', text: 'Vui lòng nhập nội dung đề toán hoặc tải ảnh đề bài lên.' });
+    if (!problemText.trim() && !imageAttachment) {
+      setErrorMsg('Thầy vui lòng nhập đề bài hoặc chọn ảnh chụp đề toán.');
       return;
     }
 
-    setIsGeneratingJson(true);
-    setStatusMsg(null);
+    setLoading(true);
+    setErrorMsg('');
+    setStatusMsg('AI đang phân tích đề toán, dựng tọa độ 2D và viết lời giải chuẩn...');
     try {
       const generated = await generateGeometryAndSolution({
-        problemText: problemInput,
+        problemText,
         imageAttachment,
         apiKey
       });
       setDraft(generated);
-      setGrade(generated.grade || 'Toán 7');
-      setTopic(generated.topic || 'Hình học phẳng');
-      setTitle(generated.title || 'Bài toán hình học mới');
-      setAudioMap(new Map());
-      onApplyLessonToStage?.(generated);
-      setStatusMsg({ type: 'success', text: 'Đã phân tích đề bài, dựng hình và tạo lời giải thành công!' });
+      setAudioEntriesMap(new Map());
+      setActiveTab('edit');
+      setStatusMsg('Đã tạo xong bản nháp bài giảng!');
     } catch (err) {
-      setStatusMsg({ type: 'error', text: err.message || 'Lỗi khi tạo bài giảng từ AI.' });
+      setErrorMsg(err.message || 'Có lỗi xảy ra khi gọi AI.');
     } finally {
-      setIsGeneratingJson(false);
+      setLoading(false);
     }
   };
 
-  const handleRefineDraft = async () => {
-    if (!draft || !chatInstruction.trim()) return;
+  const handleRefineChat = async () => {
+    if (!draft || !chatPrompt.trim()) return;
     if (!apiKey) {
-      onOpenSettings?.();
+      setErrorMsg('Vui lòng cấu hình Gemini API Key trong Cài đặt.');
       return;
     }
-
-    setIsRefining(true);
-    setStatusMsg(null);
+    setLoading(true);
+    setErrorMsg('');
+    setStatusMsg('Đang hiệu chỉnh hình vẽ và lời giải theo yêu cầu...');
     try {
       const updated = await refineDraftProblemWithChat({
-        currentDraft: { ...draft, grade, topic, title },
-        userInstruction: chatInstruction.trim(),
+        currentDraft: draft,
+        userInstruction: chatPrompt.trim(),
         apiKey
       });
       setDraft(updated);
-      setChatInstruction('');
-      onApplyLessonToStage?.(updated);
-      setStatusMsg({ type: 'success', text: 'Đã hiệu chỉnh bài toán theo yêu cầu của thầy!' });
+      setChatPrompt('');
+      setStatusMsg('Đã cập nhật bản nháp!');
     } catch (err) {
-      setStatusMsg({ type: 'error', text: err.message || 'Lỗi hiệu chỉnh bài toán.' });
+      setErrorMsg(err.message || 'Không thể hiệu chỉnh lúc này.');
     } finally {
-      setIsRefining(false);
+      setLoading(false);
+    }
+  };
+
+  const handleGenerateSingleAudio = async (item) => {
+    if (!apiKey) {
+      setErrorMsg('Vui lòng nhập Gemini API Key trong Cài đặt để tạo giọng đọc.');
+      return;
+    }
+    setGeneratingAudioIdx(item.index);
+    setErrorMsg('');
+    try {
+      const res = await generateStepAudioTTS({
+        text: item.voiceText,
+        apiKey,
+        onCooldownTick: setCooldownSec
+      });
+      setAudioEntriesMap((prev) => {
+        const next = new Map(prev);
+        next.set(item.index, res);
+        return next;
+      });
+    } catch (err) {
+      if (err.message !== 'ABORTED') {
+        setErrorMsg(err.message || 'Lỗi tạo giọng đọc.');
+      }
+    } finally {
+      setGeneratingAudioIdx(-1);
+      setCooldownSec(0);
     }
   };
 
   const handleGenerateAllAudio = async () => {
-    if (!draft || timelineItems.length === 0) return;
     if (!apiKey) {
-      onOpenSettings?.();
+      setErrorMsg('Vui lòng nhập Gemini API Key trong Cài đặt.');
       return;
     }
-
     const controller = new AbortController();
-    audioAbortRef.current = controller;
-    setIsGeneratingAudio(true);
-    setStatusMsg(null);
+    abortRef.current = controller;
+    setErrorMsg('');
 
-    const nextMap = new Map(audioMap);
+    for (const item of timelineItems) {
+      if (controller.signal.aborted) break;
+      if (audioEntriesMap.has(item.index)) continue;
 
-    try {
-      for (let i = 0; i < timelineItems.length; i++) {
-        if (controller.signal.aborted) break;
-        if (nextMap.has(i)) continue;
-
-        const item = timelineItems[i];
-        setAudioProgressText(`Đang tạo giọng đọc bước ${i + 1}/${timelineItems.length}...`);
-
-        const audioRes = await generateStepAudioTTS({
-          text: item.speech,
+      setGeneratingAudioIdx(item.index);
+      try {
+        const res = await generateStepAudioTTS({
+          text: item.voiceText,
           apiKey,
           signal: controller.signal,
-          onCooldownTick: (sec) => {
-            if (sec > 0) {
-              setAudioProgressText(`Đang chờ giới hạn API (${sec}s) ở bước ${i + 1}/${timelineItems.length}...`);
-            }
-          }
+          onCooldownTick: setCooldownSec
         });
-
-        nextMap.set(i, audioRes);
-        setAudioMap(new Map(nextMap));
-      }
-
-      if (!controller.signal.aborted) {
-        setStatusMsg({
-          type: 'success',
-          text: `Đã tạo xong giọng đọc thuyết minh cho ${nextMap.size}/${timelineItems.length} bước!`
+        setAudioEntriesMap((prev) => {
+          const next = new Map(prev);
+          next.set(item.index, res);
+          return next;
         });
+        await new Promise((r) => setTimeout(r, 1200));
+      } catch (err) {
+        if (err.message !== 'ABORTED') {
+          setErrorMsg(err.message || 'Dừng tạo âm thanh do giới hạn API.');
+        }
+        break;
       }
-    } catch (err) {
-      if (err.message !== 'ABORTED') {
-        setStatusMsg({ type: 'error', text: err.message || 'Lỗi khi tạo âm thanh.' });
-      }
-    } finally {
-      setIsGeneratingAudio(false);
-      setAudioProgressText('');
-      audioAbortRef.current = null;
     }
-  };
-
-  const handleStopAudioGen = () => {
-    audioAbortRef.current?.abort();
-  };
-
-  const handleSaveToGithub = async () => {
-    if (!draft) return;
-    setIsSavingGithub(true);
-    setStatusMsg(null);
-    try {
-      const res = await saveLessonDirectToGithub({
-        config: githubConfig,
-        lessonData: draft,
-        metadata: { grade, topic, title },
-        timelineItems,
-        audioEntriesMap: audioMap,
-        onProgress: (msg) => setStatusMsg({ type: 'info', text: msg })
-      });
-      onApplyLessonToStage?.(res.lesson, res.catalogItem);
-      setStatusMsg({
-        type: 'success',
-        text: `Đã lưu thành công bài "${title}" lên GitHub! Trang web sẽ tự cập nhật sau ~1 phút.`
-      });
-    } catch (err) {
-      setStatusMsg({ type: 'error', text: err.message || 'Lỗi khi lưu lên GitHub.' });
-    } finally {
-      setIsSavingGithub(false);
-    }
+    setGeneratingAudioIdx(-1);
+    setCooldownSec(0);
   };
 
   const handleDownloadZip = async () => {
     if (!draft) return;
+    setLoading(true);
+    setErrorMsg('');
+    setStatusMsg('Đang đóng gói data.json và âm thanh thành file .zip...');
     try {
       await downloadLessonZipBackup({
         lessonData: draft,
-        metadata: { grade, topic, title },
+        metadata: {
+          grade: draft.grade,
+          topic: draft.topic,
+          title: draft.title
+        },
         timelineItems,
-        audioEntriesMap: audioMap
+        audioEntriesMap
       });
-      setStatusMsg({ type: 'success', text: 'Đã tải xuống gói bài giảng (.zip)!' });
+      setStatusMsg('Đã tải xuống gói bài giảng .zip!');
     } catch (err) {
-      setStatusMsg({ type: 'error', text: err.message || 'Lỗi xuất tệp ZIP.' });
+      setErrorMsg(err.message || 'Lỗi xuất file .zip.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handlePushGithub = async () => {
+    if (!draft) return;
+    const ghConfig = loadSavedGithubConfig();
+    if (!ghConfig.token || !ghConfig.owner || !ghConfig.repo) {
+      setErrorMsg('Chưa cấu hình GitHub Token / Repo. Bấm "Mở Cài đặt" để điền thông tin GitHub.');
+      return;
+    }
+    setLoading(true);
+    setErrorMsg('');
+    try {
+      await saveLessonDirectToGithub({
+        config: ghConfig,
+        lessonData: draft,
+        metadata: {
+          grade: draft.grade,
+          topic: draft.topic,
+          title: draft.title
+        },
+        timelineItems,
+        audioEntriesMap,
+        onProgress: setStatusMsg
+      });
+      setStatusMsg('Đã lưu bài giảng thẳng lên GitHub thành công!');
+    } catch (err) {
+      setErrorMsg(err.message || 'Lỗi lưu lên GitHub.');
+    } finally {
+      setLoading(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/75 backdrop-blur-sm">
-      <div className="w-full max-w-2xl bg-slate-900 border-l border-slate-800 h-full flex flex-col shadow-2xl">
-        {/* Header */}
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-800 bg-slate-900/95">
-          <div>
-            <h2 className="text-base font-bold text-slate-100 flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-emerald-400" />
-              Phòng Soạn Bài &amp; Hiệu Chỉnh AI
-            </h2>
-            <p className="text-xs text-slate-400">
-              Nhập đề toán hoặc ảnh chụp → AI dựng hình, giải chi tiết &amp; tạo giọng đọc
-            </p>
+    <div className="fixed inset-0 z-50 flex justify-end bg-black/65 backdrop-blur-sm">
+      <div className="flex h-full w-full max-w-2xl flex-col border-l border-slate-700/80 bg-[#0f172a] shadow-2xl">
+        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-500/20 text-indigo-400">
+              <Sparkles className="h-4 w-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold text-white">Xưởng Soạn Bài Giảng AI</h2>
+              <p className="text-xs text-slate-400">
+                Tạo hình 2D, công thức toán chuẩn & giọng đọc nữ miền Bắc
+              </p>
+            </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition"
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
           >
-            <X className="w-5 h-5" />
+            <X className="h-5 w-5" />
           </button>
         </div>
 
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-5">
-          {statusMsg && (
-            <div
-              className={`p-3 rounded-xl border text-xs flex items-start gap-2.5 ${
-                statusMsg.type === 'error'
-                  ? 'bg-rose-950/50 border-rose-800/70 text-rose-200'
-                  : statusMsg.type === 'success'
-                  ? 'bg-emerald-950/50 border-emerald-800/70 text-emerald-200'
-                  : 'bg-sky-950/50 border-sky-800/70 text-sky-200'
+        <div className="flex border-b border-slate-800 bg-slate-900/60 px-4 pt-2 text-xs font-medium">
+          {[
+            { id: 'create', label: '1. Nhập đề & Tạo AI' },
+            { id: 'edit', label: '2. Hiệu chỉnh & Giọng đọc' },
+            { id: 'publish', label: '3. Trình chiếu / Lưu trữ' }
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`border-b-2 px-3.5 py-2.5 transition ${
+                activeTab === tab.id
+                  ? 'border-indigo-400 text-indigo-300'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
               }`}
             >
-              {statusMsg.type === 'error' ? (
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
-              ) : (
-                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-400" />
-              )}
-              <span>{statusMsg.text}</span>
-            </div>
-          )}
-
-          {/* Bước 1: Nhập đề */}
-          <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-3">
-            <label className="block text-xs font-semibold uppercase tracking-wider text-emerald-400">
-              1. Đề bài toán hình học
-            </label>
-            <textarea
-              rows={3}
-              value={problemInput}
-              onChange={(e) => setProblemInput(e.target.value)}
-              placeholder="Nhập đề bài toán hình học THCS tại đây (hoặc tải ảnh đề bài bên dưới)..."
-              className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-500"
-            />
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer border border-slate-700 transition">
-                <ImagePlus className="w-4 h-4 text-sky-400" />
-                <span>{imageAttachment ? imageAttachment.name : 'Đính kèm ảnh đề bài'}</span>
-                <input type="file" accept="image/*" onChange={handleImageUpload} className="hidden" />
-              </label>
-
-              <button
-                onClick={handleGenerateDraft}
-                disabled={isGeneratingJson}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold text-white transition"
-              >
-                {isGeneratingJson ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    Đang phân tích &amp; dựng hình...
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="w-4 h-4" />
-                    AI Dựng Hình &amp; Giải Toán
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-
-          {/* Bước 2: Thông tin bài & Chat hiệu chỉnh */}
-          {draft && (
-            <>
-              <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-3">
-                <label className="block text-xs font-semibold uppercase tracking-wider text-sky-400">
-                  2. Thông tin phân loại &amp; Hiệu chỉnh nhanh
-                </label>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <select
-                    value={grade}
-                    onChange={(e) => setGrade(e.target.value)}
-                    className="rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-slate-100"
-                  >
-                    <option value="Toán 6">Toán 6</option>
-                    <option value="Toán 7">Toán 7</option>
-                    <option value="Toán 8">Toán 8</option>
-                    <option value="Toán 9">Toán 9</option>
-                  </select>
-                  <input
-                    type="text"
-                    value={topic}
-                    onChange={(e) => setTopic(e.target.value)}
-                    placeholder="Chuyên đề"
-                    className="rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-slate-100"
-                  />
-                  <input
-                    type="text"
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    placeholder="Tên bài toán"
-                    className="rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-slate-100"
-                  />
-                </div>
-
-                <div className="flex gap-2 pt-1">
-                  <input
-                    type="text"
-                    value={chatInstruction}
-                    onChange={(e) => setChatInstruction(e.target.value)}
-                    onKeyDown={(e) => e.key === 'Enter' && handleRefineDraft()}
-                    placeholder="Yêu cầu AI sửa hình/lời giải (VD: Kéo điểm A cao hơn, đổi màu cung tròn sang đỏ)..."
-                    className="flex-1 rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-500"
-                  />
-                  <button
-                    onClick={handleRefineDraft}
-                    disabled={isRefining || !chatInstruction.trim()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-xs font-semibold text-white transition"
-                  >
-                    {isRefining ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-                    Sửa
-                  </button>
-                </div>
-              </div>
-
-              {/* Bước 3: Tạo âm thanh thuyết minh */}
-              <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-semibold uppercase tracking-wider text-amber-400">
-                    3. Giọng đọc thuyết minh ({audioMap.size}/{timelineItems.length} bước)
-                  </label>
-                  {isGeneratingAudio ? (
-                    <button
-                      onClick={handleStopAudioGen}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white"
-                    >
-                      <Square className="w-3.5 h-3.5" />
-                      Dừng tạo
-                    </button>
-                  ) : (
-                    <button
-                      onClick={handleGenerateAllAudio}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-xs font-semibold text-white"
-                    >
-                      <Volume2 className="w-3.5 h-3.5" />
-                      Tạo giọng đọc toàn bài
-                    </button>
-                  )}
-                </div>
-
-                {audioProgressText && (
-                  <p className="text-xs text-amber-300 flex items-center gap-2">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    {audioProgressText}
-                  </p>
-                )}
-
-                <div className="max-h-44 overflow-y-auto divide-y divide-slate-800/80 border border-slate-800 rounded-lg bg-slate-900/60">
-                  {timelineItems.map((it) => {
-                    const ready = audioMap.get(it.index);
-                    return (
-                      <div key={it.index} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
-                        <div className="truncate text-slate-300">
-                          <span className="font-semibold text-emerald-400 mr-1.5">
-                            [{it.kind} {it.index + 1}]
-                          </span>
-                          {it.speech}
-                        </div>
-                        {ready ? (
-                          <button
-                            onClick={() => new Audio(ready.url).play()}
-                            className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30"
-                            title="Nghe thử bước này"
-                          >
-                            <Play className="w-3 h-3" />
-                            {ready.durationSec.toFixed(1)}s
-                          </button>
-                        ) : (
-                          <span className="shrink-0 text-[11px] text-slate-500">Chưa có</span>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            </>
-          )}
+              {tab.label}
+            </button>
+          ))}
         </div>
 
-        {/* Footer Actions */}
-        <div className="px-5 py-3.5 border-t border-slate-800 bg-slate-900 flex flex-wrap items-center justify-between gap-2">
-          <button
-            onClick={handleDownloadZip}
-            disabled={!draft}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-xs font-semibold text-slate-200 border border-slate-700 transition"
-          >
-            <Download className="w-4 h-4 text-sky-400" />
-            Tải gói .ZIP dự phòng
-          </button>
-
-          <button
-            onClick={handleSaveToGithub}
-            disabled={!draft || isSavingGithub}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-xs font-semibold text-white transition"
-          >
-            {isSavingGithub ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                Đang lưu GitHub...
-              </>
-            ) : (
-              <>
-                <Github className="w-4 h-4" />
-                Lưu trực tiếp lên GitHub
-              </>
+        {(errorMsg || statusMsg) && (
+          <div className="px-5 pt-3">
+            {errorMsg && (
+              <div className="flex items-start justify-between gap-2 rounded-xl border border-rose-500/40 bg-rose-950/50 px-3.5 py-2.5 text-xs text-rose-200">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                  <span>{errorMsg}</span>
+                </div>
+                {!apiKey && onOpenSettings && (
+                  <button
+                    type="button"
+                    onClick={onOpenSettings}
+                    className="shrink-0 rounded-lg bg-rose-500/20 px-2.5 py-1 font-semibold text-rose-200 hover:bg-rose-500/30"
+                  >
+                    Cài đặt
+                  </button>
+                )}
+              </div>
             )}
-          </button>
+            {statusMsg && !errorMsg && (
+              <div className="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-950/40 px-3.5 py-2 text-xs text-emerald-200">
+                {loading ? (
+                  <Loader2 className="h-4 w-4 animate-spin text-emerald-400" />
+                ) : (
+                  <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                )}
+                <span>{statusMsg}</span>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="flex-1 space-y-4 overflow-y-auto p-5">
+          {activeTab === 'create' && (
+            <>
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-slate-300">
+                  Nội dung đề bài toán hình học (Toán 6 – 9)
+                </label>
+                <textarea
+                  rows={5}
+                  value={problemText}
+                  onChange={(e) => setProblemText(e.target.value)}
+                  placeholder="Ví dụ: Cho tam giác ABC vuông tại A có AB = 6 cm, AC = 8 cm, đường cao AH. Tính độ dài BC và AH..."
+                  className="w-full rounded-xl border border-slate-700 bg-slate-900 p-3 text-sm text-slate-100 placeholder-slate-500 focus:border-indigo-400 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-slate-300">
+                  Hoặc tải ảnh chụp đề bài / hình vẽ (tùy chọn)
+                </label>
+                <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-slate-700 bg-slate-900/60 px-4 py-3 text-xs text-slate-300 hover:border-indigo-400 hover:text-white">
+                  <ImagePlus className="h-4 w-4 text-indigo-400" />
+                  <span>
+                    {imageAttachment ? `Đã chọn: ${imageAttachment.name}` : 'Chọn ảnh đề toán (.png, .jpg)'}
+                  </span>
+                  <input type="file" accept="image/*" onChange={handleImageUpload} className="hidden" />
+                </label>
+                {imageAttachment?.previewUrl && (
+                  <img
+                    src={imageAttachment.previewUrl}
+                    alt="Đề bài"
+                    className="mt-2 max-h-40 rounded-lg border border-slate-700 object-contain"
+                  />
+                )}
+              </div>
+
+              <button
+                type="button"
+                disabled={loading}
+                onClick={handleGenerate}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white shadow-lg shadow-indigo-950/50 transition hover:bg-indigo-500 disabled:opacity-50"
+              >
+                {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+                <span>Phân tích & Dựng bài giảng tự động</span>
+              </button>
+            </>
+          )}
+
+          {activeTab === 'edit' && (
+            <>
+              {!draft ? (
+                <p className="text-xs text-slate-400">
+                  Chưa có bản nháp. Hãy sang tab 1 để nhập đề bài hoặc mở sẵn một bài mẫu trên màn hình chính.
+                </p>
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div>
+                      <label className="mb-1 block text-[11px] text-slate-400">Khối lớp</label>
+                      <select
+                        value={draft.grade || 'Toán 7'}
+                        onChange={(e) => setDraft({ ...draft, grade: e.target.value })}
+                        className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-white"
+                      >
+                        <option>Toán 6</option>
+                        <option>Toán 7</option>
+                        <option>Toán 8</option>
+                        <option>Toán 9</option>
+                      </select>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="mb-1 block text-[11px] text-slate-400">Tên bài toán</label>
+                      <input
+                        type="text"
+                        value={draft.title || ''}
+                        onChange={(e) => setDraft({ ...draft, title: e.target.value })}
+                        className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
+                    <label className="mb-1.5 block text-xs font-semibold text-indigo-300">
+                      Yêu cầu AI chỉnh sửa hình vẽ / lời giải
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={chatPrompt}
+                        onChange={(e) => setChatPrompt(e.target.value)}
+                        onKeyDown={(e) => e.key === 'Enter' && handleRefineChat()}
+                        placeholder="VD: Đổi tên điểm M thành E, tách nhỏ bước tính phân số..."
+                        className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+                      />
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={handleRefineChat}
+                        className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        <span>Sửa</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-300">
+                      Xem trước công thức & Giọng đọc từng bước ({audioEntriesMap.size}/{timelineItems.length})
+                    </span>
+                    <button
+                      type="button"
+                      disabled={generatingAudioIdx !== -1}
+                      onClick={handleGenerateAllAudio}
+                      className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                    >
+                      <Volume2 className="h-3.5 w-3.5" />
+                      <span>
+                        {generatingAudioIdx !== -1
+                          ? cooldownSec > 0
+                            ? `Đợi ${cooldownSec}s...`
+                            : `Đang đọc bước ${generatingAudioIdx + 1}...`
+                          : 'Tạo toàn bộ giọng đọc'}
+                      </span>
+                    </button>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {timelineItems.map((item) => {
+                      const audioEntry = audioEntriesMap.get(item.index);
+                      const isBusy = generatingAudioIdx === item.index;
+                      return (
+                        <div
+                          key={item.index}
+                          className="rounded-xl border border-slate-800 bg-slate-900/80 p-3 text-xs"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                item.kind === 'draw'
+                                  ? 'bg-sky-500/20 text-sky-300'
+                                  : 'bg-emerald-500/20 text-emerald-300'
+                              }`}
+                            >
+                              {item.label}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              {audioEntry?.url && (
+                                <button
+                                  type="button"
+                                  onClick={() => new Audio(audioEntry.url).play()}
+                                  className="rounded-lg bg-slate-800 px-2 py-1 text-[11px] text-emerald-300 hover:bg-slate-700"
+                                >
+                                  Nghe thử
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={generatingAudioIdx !== -1}
+                                onClick={() => handleGenerateSingleAudio(item)}
+                                className="rounded-lg bg-slate-800 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+                              >
+                                {isBusy ? 'Đang tạo...' : audioEntry ? 'Tạo lại' : 'Tạo giọng'}
+                              </button>
+                            </div>
+                          </div>
+                          <div className="mt-2 text-slate-100">
+                            <MathText text={item.displayText} />
+                          </div>
+                          <div className="mt-1.5 text-[11px] italic text-slate-400">
+                            Lời đọc: "{item.voiceText}"
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </>
+          )}
+
+          {activeTab === 'publish' && (
+            <div className="space-y-3">
+              {!draft ? (
+                <p className="text-xs text-slate-400">Chưa có bản nháp để xuất bản.</p>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onApplyLesson(draft, audioEntriesMap, timelineItems);
+                      onClose();
+                    }}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-500"
+                  >
+                    <Play className="h-4 w-4" />
+                    <span>Áp dụng & Trình chiếu ngay trên màn hình chính</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={handleDownloadZip}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-4 py-3 text-sm font-semibold text-slate-100 hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    <Download className="h-4 w-4 text-sky-400" />
+                    <span>Tải gói bài học (.zip) gồm data.json & full_audio.mp3</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={handlePushGithub}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl border border-indigo-500/40 bg-indigo-950/40 px-4 py-3 text-sm font-semibold text-indigo-200 hover:bg-indigo-900/50 disabled:opacity-50"
+                  >
+                    <UploadCloud className="h-4 w-4 text-indigo-400" />
+                    <span>Lưu trực tiếp lên GitHub (tự cập nhật web)</span>
+                  </button>
+                </>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>
