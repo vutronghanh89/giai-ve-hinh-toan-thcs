@@ -323,7 +323,11 @@ async function callGeminiJsonCore(parts, apiKey) {
     const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
     const effectiveParts = isGemma
-      ? [{ text: `${TEACHER_SYSTEM_PROMPT}\n\n---\n\n` }, ...parts]
+      ? [{ text: `${TEACHER_SYSTEM_PROMPT}
+
+---
+
+` }, ...parts]
       : parts;
 
     const payload = {
@@ -481,19 +485,19 @@ export function formatNaturalLectureSpeech(text) {
   if (!text) return '';
   return String(text)
     .replace(/\$/g, '')
-    .replace(/\\dfrac\{([^{}]+)\}\{([^{}]+)\}/g, '$1 phần $2')
-    .replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '$1 phần $2')
-    .replace(/\\sqrt\{([^{}]+)\}/g, 'căn bậc hai của $1')
-    .replace(/\\widehat\{([^{}]+)\}/g, 'góc $1')
-    .replace(/\\triangle/g, 'tam giác ')
-    .replace(/\\perp/g, ' vuông góc với ')
-    .replace(/\\parallel/g, ' song song với ')
-    .replace(/\\Rightarrow/g, 'suy ra ')
-    .replace(/\\Leftrightarrow/g, 'khi và chỉ khi ')
-    .replace(/\\approx/g, 'xấp xỉ ')
-    .replace(/\\pi/g, 'pi ')
-    .replace(/\\cdot/g, ' nhân ')
-    .replace(/\\times/g, ' nhân ')
+    .replace(/\dfrac\{([^{}]+)\}\{([^{}]+)\}/g, '$1 phần $2')
+    .replace(/\frac\{([^{}]+)\}\{([^{}]+)\}/g, '$1 phần $2')
+    .replace(/\sqrt\{([^{}]+)\}/g, 'căn bậc hai của $1')
+    .replace(/\widehat\{([^{}]+)\}/g, 'góc $1')
+    .replace(/\triangle/g, 'tam giác ')
+    .replace(/\perp/g, ' vuông góc với ')
+    .replace(/\parallel/g, ' song song với ')
+    .replace(/\Rightarrow/g, 'suy ra ')
+    .replace(/\Leftrightarrow/g, 'khi và chỉ khi ')
+    .replace(/\approx/g, 'xấp xỉ ')
+    .replace(/\pi/g, 'pi ')
+    .replace(/\cdot/g, ' nhân ')
+    .replace(/\times/g, ' nhân ')
     .replace(/△/g, 'tam giác ')
     .replace(/⊥/g, ' vuông góc với ')
     .replace(/∥/g, ' song song với ')
@@ -562,7 +566,9 @@ export async function generateStepAudioTTS({ text, apiKey, signal, onCooldownTic
     throw new Error('Nội dung thuyết minh trống.');
   }
 
-  const prompt = `Hãy đóng vai cô giáo dạy Toán THCS giọng nữ chuẩn miền Bắc (Hà Nội), dịu dàng, rõ ràng, truyền cảm, đọc lời giảng bài toán hình học sau cho học sinh hiểu bài:\n\n"${naturalSpeech}"`;
+  const prompt = `Hãy đóng vai cô giáo dạy Toán THCS giọng nữ chuẩn miền Bắc (Hà Nội), dịu dàng, rõ ràng, truyền cảm, đọc lời giảng bài toán hình học sau cho học sinh hiểu bài:
+
+"${naturalSpeech}"`;
   const payload = {
     contents: [{ parts: [{ text: prompt }] }],
     generationConfig: {
