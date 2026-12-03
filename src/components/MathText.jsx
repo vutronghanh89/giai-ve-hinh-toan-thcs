@@ -273,9 +273,16 @@ function splitAtomicEqualityChunks(latexExpr) {
   let parenDepth = 0;
   let braceDepth = 0;
   let bracketDepth = 0;
+  let envDepth = 0;
   let current = '';
 
   for (let i = 0; i < latexExpr.length; i++) {
+    if (latexExpr.startsWith('\\begin{', i)) {
+      envDepth++;
+    } else if (latexExpr.startsWith('\\end{', i)) {
+      envDepth = Math.max(0, envDepth - 1);
+    }
+
     const ch = latexExpr[i];
     if (ch === '(') parenDepth++;
     else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
@@ -284,7 +291,8 @@ function splitAtomicEqualityChunks(latexExpr) {
     else if (ch === '[') bracketDepth++;
     else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
 
-    const atTopLevel = parenDepth === 0 && braceDepth === 0 && bracketDepth === 0;
+    const atTopLevel =
+      parenDepth === 0 && braceDepth === 0 && bracketDepth === 0 && envDepth === 0;
     if (atTopLevel && (ch === '=' || ch === '≈')) {
       if (current.trim()) {
         parts.push(current.trim());
@@ -537,7 +545,10 @@ export function renderMathBlockHtml(text, { inline = false } = {}) {
 
   // Gom các dòng bị tách cứng ngay trước dấu '=' hoặc '≈' về cùng 1 dòng
   // để tự động nằm gọn trên 1 hàng và chỉ xuống dòng khi chạm giới hạn khung
-  const normalized = raw.replace(/\r?\n\s*([=≈])/g, ' $1');
+  const mergedEnvs = raw.replace(/\\begin\{([^}]+)\}[\s\S]*?\\end\{\1\}/g, (m) =>
+    m.replace(/\r?\n+/g, ' ')
+  );
+  const normalized = mergedEnvs.replace(/\r?\n\s*([=≈])/g, ' $1');
 
   const rawLines = normalized.split(/\r?\n/);
   const finalLines = [];
