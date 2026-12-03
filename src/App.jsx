@@ -191,7 +191,9 @@ export default function App() {
 
   const [isExportingVideo, setIsExportingVideo] = useState(false);
   const [videoProgressPct, setVideoProgressPct] = useState(0);
+  const [showVideoConfirmModal, setShowVideoConfirmModal] = useState(false);
   const videoAbortRef = useRef(null);
+  const canvasViewRef = useRef({ zoom: 1, pan: { x: 0, y: 0 }, showGrid: true, showLabels: true });
 
   const [showCatalogModal, setShowCatalogModal] = useState(false);
   const [showStudioDrawer, setShowStudioDrawer] = useState(false);
@@ -837,11 +839,8 @@ export default function App() {
     setIsScrubbing(false);
   };
 
-  const handleExportVideo = async () => {
-    if (isExportingVideo) {
-      videoAbortRef.current?.abort();
-      return;
-    }
+  const runExportLectureVideo = async () => {
+    setShowVideoConfirmModal(false);
 
     if (isPlaying) {
       setIsPlaying(false);
@@ -857,6 +856,14 @@ export default function App() {
       await exportLectureVideo({
         lesson,
         audioUrl: resolvedAudioUrl || audioUrl,
+        playbackRate,
+        audioDurationSec,
+        layoutSplits,
+        visiblePanels,
+        maximizedPanel,
+        panelFontSizes,
+        canvasView: canvasViewRef.current,
+        showAllSolution,
         onProgress: setVideoProgressPct,
         signal: controller.signal
       });
@@ -868,6 +875,14 @@ export default function App() {
       setIsExportingVideo(false);
       setVideoProgressPct(0);
     }
+  };
+
+  const handleExportVideo = () => {
+    if (isExportingVideo) {
+      videoAbortRef.current?.abort();
+      return;
+    }
+    setShowVideoConfirmModal(true);
   };
 
   const activeStepConfig =
@@ -1193,6 +1208,7 @@ export default function App() {
               labelFontScale={panelFontSizes.canvasLabel}
               onDecreaseLabelScale={() => updatePanelFont('canvasLabel', -0.1)}
               onIncreaseLabelScale={() => updatePanelFont('canvasLabel', 0.1)}
+              viewStateRef={canvasViewRef}
             />
           </section>
         )}
@@ -1441,6 +1457,7 @@ export default function App() {
                       labelFontScale={panelFontSizes.canvasLabel}
                       onDecreaseLabelScale={() => updatePanelFont('canvasLabel', -0.1)}
                       onIncreaseLabelScale={() => updatePanelFont('canvasLabel', 0.1)}
+                      viewStateRef={canvasViewRef}
                     />
                   </section>
                 )}
@@ -2050,6 +2067,40 @@ export default function App() {
       )}
 
       {/* Drawer Xưởng Soạn Bài AI */}
+      {showVideoConfirmModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-amber-500/40 bg-slate-900 p-5 text-slate-100 shadow-2xl">
+            <h3 className="text-base font-bold text-amber-300">
+              Bạn đã chốt tinh chỉnh tỉ lệ trước khi tạo video chưa?
+            </h3>
+            <p className="mt-2 text-sm leading-relaxed text-slate-300">
+              Video xuất ra sẽ giữ nguyên tỉ lệ chia các ô, cỡ chữ từng khung, góc thu/phóng hình vẽ và tốc độ giảng ({playbackRate}x) mà bạn đang chỉnh trên màn hình web.
+            </p>
+            <div className="mt-3 rounded-xl border border-slate-800 bg-slate-950/70 px-3.5 py-2.5 text-xs text-slate-300 space-y-1">
+              <div>• Chia cột trái/phải: <span className="font-semibold text-sky-300">{Math.round(layoutSplits.centerColPct)}% / {100 - Math.round(layoutSplits.centerColPct)}%</span></div>
+              <div>• Cỡ chữ (Đề / GT-KL / Lời giải): <span className="font-semibold text-emerald-300">{panelFontSizes.problem}px / {panelFontSizes.gtkl}px / {panelFontSizes.solution}px</span></div>
+              <div>• Thu phóng hình vẽ: <span className="font-semibold text-amber-300">{Math.round((canvasViewRef.current?.zoom || 1) * 100)}%</span> • Tốc độ: <span className="font-semibold text-amber-300">{playbackRate}x</span></div>
+            </div>
+            <div className="mt-5 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowVideoConfirmModal(false)}
+                className="rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-200 transition hover:bg-slate-700"
+              >
+                Chưa, để mình chỉnh lại
+              </button>
+              <button
+                type="button"
+                onClick={runExportLectureVideo}
+                className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-lg shadow-emerald-950/50 transition hover:bg-emerald-500"
+              >
+                OK, tạo &amp; tải video
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <DraftStudioDrawer
         isOpen={showStudioDrawer}
         onClose={() => setShowStudioDrawer(false)}

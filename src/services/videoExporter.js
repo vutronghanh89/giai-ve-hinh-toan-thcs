@@ -1,330 +1,853 @@
-/* ============================================================================
-   BỘ XUẤT VIDEO BÀI GIẢNG MP4 ĐỒNG NHẤT 100% GIAO DIỆN WEB (2x2 GRID + KATEX)
-   - Bố cục 4 khung y hệt trang Web:
-     + Trên trái: ĐỀ BÀI   | Trên phải: GT - KL (Giả thiết & Kết luận)
-     + Dưới trái: HÌNH VẼ  | Dưới phải: LỜI GIẢI CHI TIẾT
-     + Dưới cùng: LỜI THUYẾT MINH
-   - Công thức KaTeX chuẩn font, tự động xuống dòng gọn trong từng khung
-   - Xuất tệp .mp4 tốc độ cao (nhanh gấp 6–12 lần thời gian thực)
-   ============================================================================ */
+import katex from 'katex';
+import { SimpleMp4Muxer } from './mp4Muxer';
+import { resolveVisualStateAtTime } from './timelineHelper';
 
-import { renderGeometryScene } from '../components/GeometryCanvas.jsx';
-import { renderMathBlockHtml } from '../components/MathText.jsx';
-import { slugifyVietnamese } from './githubStorageService.js';
-import { SimpleMp4Muxer } from './mp4Muxer.js';
+const LATEX_COMMAND_REGEX =
+  /\\(?:frac|dfrac|tfrac|sqrt|widehat|hat|angle|triangle|perp|parallel|cong|sim|circ|degree|cdot|times|div|pm|mp|leq|geq|neq|approx|equiv|in|notin|subset|cup|cap|overrightarrow|vec|overline|bar|underline|alpha|beta|gamma|delta|Delta|theta|lambda|mu|pi|sigma|omega|Omega|sin|cos|tan|cot|log|ln|lim|sum|int|left|right|text|mathrm|mathbf|mathbb)\b/;
 
-let cachedInlinedKatexCssPromise = null;
-
-function arrayBufferToBase64(buffer) {
-  const bytes = new Uint8Array(buffer);
-  let binary = '';
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
-  }
-  return btoa(binary);
+function normalizeMathSegment(raw) {
+  let s = String(raw ?? '').trim();
+  if (!s) return '';
+  s = s.replace(/\\degree\b/g, '^\\circ');
+  s = s.replace(/°/g, '^\\circ');
+  return s;
 }
 
-/**
- * Thu thập CSS của KaTeX đang nạp trên trang và nhúng font .woff2 thành data:base64
- * để SVG <foreignObject> vẽ lên Canvas sắc nét, đúng font toán học và không bị lỗi CORS.
- */
-async function getInlinedKatexCss() {
-  if (cachedInlinedKatexCssPromise) return cachedInlinedKatexCssPromise;
+function renderTextWithMathHtml(rawText) {
+  if (rawText === null || rawText === undefined) return '';
+  const str = String(rawText);
+  if (!str) return '';
 
-  cachedInlinedKatexCssPromise = (async () => {
-    const cssParts = [];
-    for (const sheet of Array.from(document.styleSheets)) {
-      let rules;
-      try {
-        rules = sheet.cssRules;
-      } catch {
-        continue;
-      }
-      if (!rules) continue;
+  const tokenRegex = /(\$\$[\s\S]+?\$\$|\$[^$\n]+?\$|\\\([\s\S]+?\\\)|\\\[[\s\S]+?\\\])/g;
+  const parts = str.split(tokenRegex);
 
-      for (const rule of Array.from(rules)) {
-        const text = rule.cssText || '';
-        if (
-          text.includes('.katex') ||
-          (text.includes('@font-face') && /KaTeX/i.test(text))
-        ) {
-          cssParts.push(text);
+  return parts
+    .map((part) => {
+      if (!part) return '';
+      const isDollar =
+        (part.startsWith('$') && part.endsWith('$') && part.length >= 2) ||
+        (part.startsWith('\\(') && part.endsWith('\\)')) ||
+        (part.startsWith('\\[') && part.endsWith('\\]'));
+
+      if (isDollar) {
+        let tex = part;
+        let displayMode = false;
+        if (tex.startsWith('$$') && tex.endsWith('$$')) {
+          tex = tex.slice(2, -2);
+          displayMode = true;
+        } else if (tex.startsWith('\\[') && tex.endsWith('\\]')) {
+          tex = tex.slice(2, -2);
+          displayMode = true;
+        } else if (tex.startsWith('\\(') && tex.endsWith('\\)')) {
+          tex = tex.slice(2, -2);
+        } else if (tex.startsWith('$') && tex.endsWith('$')) {
+          tex = tex.slice(1, -1);
+        }
+
+        const cleanTex = normalizeMathSegment(tex);
+        try {
+          return katex.renderToString(cleanTex, {
+            throwOnError: false,
+            displayMode,
+            strict: 'ignore'
+          });
+        } catch {
+          return escapeHtml(part);
         }
       }
-    }
 
-    let rawCss = cssParts.join('\n');
-    const urlMatches = [...new Set(rawCss.match(/url\((['"]?)([^)'"]+)\1\)/g) || [])];
-
-    for (const matchStr of urlMatches) {
-      const innerMatch = matchStr.match(/url\((['"]?)([^)'"]+)\1\)/);
-      const rawUrl = innerMatch?.[2] || '';
-      if (!rawUrl || rawUrl.startsWith('data:')) continue;
-
-      try {
-        const res = await fetch(rawUrl);
-        if (!res.ok) throw new Error('Font fetch failed');
-        const buf = await res.arrayBuffer();
-        const mime = rawUrl.endsWith('.woff2')
-          ? 'font/woff2'
-          : rawUrl.endsWith('.woff')
-          ? 'font/woff'
-          : 'font/ttf';
-        const dataUri = `url("data:${mime};base64,${arrayBufferToBase64(buf)}")`;
-        rawCss = rawCss.split(matchStr).join(dataUri);
-      } catch {
-        rawCss = rawCss.split(matchStr).join('url("")');
+      if (LATEX_COMMAND_REGEX.test(part)) {
+        try {
+          return katex.renderToString(normalizeMathSegment(part), {
+            throwOnError: false,
+            displayMode: false,
+            strict: 'ignore'
+          });
+        } catch {
+          return escapeHtml(part);
+        }
       }
-    }
 
-    return rawCss;
-  })();
-
-  return cachedInlinedKatexCssPromise;
+      return escapeHtml(part).replace(/\n/g, '<br/>');
+    })
+    .join('');
 }
 
-/**
- * Kết xuất một đoạn HTML KaTeX thành ảnh Canvas 2x Retina sắc nét, xuống dòng chuẩn xác
- */
-async function rasterizeKatexHtml({
-  htmlContent,
+function escapeHtml(s) {
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function buildKatexCssText() {
+  const rules = [];
+  for (const sheet of Array.from(document.styleSheets)) {
+    try {
+      const href = sheet.href || '';
+      const cssRules = sheet.cssRules;
+      if (!cssRules) continue;
+      for (const rule of Array.from(cssRules)) {
+        const text = rule.cssText || '';
+        if (href.includes('katex') || text.includes('.katex')) {
+          rules.push(text);
+        }
+      }
+    } catch {
+      // Bỏ qua stylesheet ngoài origin nếu có
+    }
+  }
+  return rules.join('\n');
+}
+
+function renderHtmlBlockToImage({
+  html,
   width,
-  fontSize = 14.5,
-  lineHeight = 1.44,
-  color = '#cbd5e1',
-  fontWeight = '400',
-  katexCss,
-  measureHost
+  height,
+  fontSize = 15,
+  lineHeight = 1.48,
+  color = '#f1f5f9',
+  katexCss = ''
 }) {
-  const dpr = 2;
-  measureHost.style.width = `${width}px`;
-  measureHost.style.fontSize = `${fontSize}px`;
-  measureHost.style.lineHeight = String(lineHeight);
-  measureHost.innerHTML = `<div class="math-text-block" style="width:${width}px;box-sizing:border-box;font-weight:${fontWeight};color:${color};word-wrap:break-word;overflow-wrap:break-word;">${htmlContent}</div>`;
+  return new Promise((resolve) => {
+    const safeW = Math.max(40, Math.round(width));
+    const safeH = Math.max(24, Math.round(height));
 
-  const rect = measureHost.getBoundingClientRect();
-  const boxW = width;
-  const boxH = Math.max(20, Math.ceil(rect.height) + 4);
+    const svg = `
+      <svg xmlns="http://www.w3.org/2000/svg" width="${safeW}" height="${safeH}">
+        <foreignObject width="100%" height="100%">
+          <div xmlns="http://www.w3.org/1999/xhtml" style="
+            width:${safeW}px;
+            height:${safeH}px;
+            box-sizing:border-box;
+            font-family:'Times New Roman', Georgia, serif;
+            font-size:${fontSize}px;
+            line-height:${lineHeight};
+            color:${color};
+            word-wrap:break-word;
+            overflow-wrap:break-word;
+            overflow:hidden;
+            margin:0;
+            padding:0;
+          ">
+            <style>
+              ${katexCss}
+              .katex { font-size: 1.05em !important; color: inherit !important; }
+              .katex-display { margin: 0.25em 0 !important; }
+            </style>
+            ${html}
+          </div>
+        </foreignObject>
+      </svg>
+    `;
 
-  const xhtml = `
-    <div xmlns="http://www.w3.org/1999/xhtml"
-         class="math-text-block"
-         style="width:${boxW}px;box-sizing:border-box;font-family:Inter,system-ui,-apple-system,sans-serif;font-size:${fontSize}px;font-weight:${fontWeight};line-height:${lineHeight};color:${color};margin:0;padding:0;word-wrap:break-word;overflow-wrap:break-word;">
-      ${htmlContent}
-    </div>
-  `;
+    const encoded = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = encoded;
+  });
+}
 
-  const svg = `
-    <svg xmlns="http://www.w3.org/2000/svg" width="${boxW * dpr}" height="${boxH * dpr}" viewBox="0 0 ${boxW} ${boxH}">
-      <style>
-        ${katexCss}
-        .math-text-block { white-space: normal; word-wrap: break-word; overflow-wrap: break-word; }
-        .math-text-block .katex { font-size: 1.03em; line-height: 1.42; color: inherit; }
-        .math-text-block .katex .text { font-family: Inter, system-ui, -apple-system, sans-serif; font-style: normal; }
-        .math-line { margin-bottom: 3px; white-space: normal; word-break: normal; overflow-wrap: break-word; }
-        .math-line:last-child { margin-bottom: 0; }
-        .math-eq-line .katex .mfrac { margin: 0.08em 0.08em; }
-        .math-atomic { display: inline-block; white-space: nowrap; vertical-align: middle; }
-        .math-inline-wrap { display: inline; white-space: normal; }
-      </style>
-      <foreignObject x="0" y="0" width="${boxW}" height="${boxH}">
-        ${xhtml}
-      </foreignObject>
-    </svg>
-  `;
+function clampPct(val, min, max, fallback) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, num));
+}
 
-  const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-  const img = new Image();
-  await new Promise((resolve, reject) => {
-    img.onload = () => resolve();
-    img.onerror = () => reject(new Error('SVG_RENDER_ERROR'));
-    img.src = svgDataUrl;
+function computePanelLayout({
+  W,
+  H,
+  headerH,
+  footerH,
+  layoutSplits,
+  visiblePanels,
+  maximizedPanel
+}) {
+  const pad = 12;
+  const gap = 10;
+  const bodyX = pad;
+  const bodyY = headerH + 8;
+  const bodyW = W - pad * 2;
+  const bodyH = H - headerH - footerH - 16;
+
+  if (maximizedPanel && ['problem', 'gtkl', 'canvas', 'solution'].includes(maximizedPanel)) {
+    return {
+      problem: maximizedPanel === 'problem' ? { x: bodyX, y: bodyY, w: bodyW, h: bodyH } : null,
+      gtkl: maximizedPanel === 'gtkl' ? { x: bodyX, y: bodyY, w: bodyW, h: bodyH } : null,
+      canvas: maximizedPanel === 'canvas' ? { x: bodyX, y: bodyY, w: bodyW, h: bodyH } : null,
+      solution: maximizedPanel === 'solution' ? { x: bodyX, y: bodyY, w: bodyW, h: bodyH } : null
+    };
+  }
+
+  const vis = {
+    problem: visiblePanels?.problem !== false,
+    gtkl: visiblePanels?.gtkl !== false,
+    canvas: visiblePanels?.canvas !== false,
+    solution: visiblePanels?.solution !== false
+  };
+
+  if (!vis.problem && !vis.gtkl && !vis.canvas && !vis.solution) {
+    vis.problem = true;
+    vis.gtkl = true;
+    vis.canvas = true;
+    vis.solution = true;
+  }
+
+  const hasLeft = vis.problem || vis.canvas;
+  const hasRight = vis.gtkl || vis.solution;
+
+  const centerPct = clampPct(layoutSplits?.centerColPct, 20, 80, 50) / 100;
+  const leftPct = clampPct(layoutSplits?.leftRowPct, 12, 85, 31) / 100;
+  const rightPct = clampPct(layoutSplits?.rightRowPct, 12, 85, 31) / 100;
+
+  let leftCol = null;
+  let rightCol = null;
+
+  if (hasLeft && hasRight) {
+    const leftW = Math.round((bodyW - gap) * centerPct);
+    const rightW = bodyW - gap - leftW;
+    leftCol = { x: bodyX, w: leftW };
+    rightCol = { x: bodyX + leftW + gap, w: rightW };
+  } else if (hasLeft) {
+    leftCol = { x: bodyX, w: bodyW };
+  } else if (hasRight) {
+    rightCol = { x: bodyX, w: bodyW };
+  }
+
+  const rects = { problem: null, canvas: null, gtkl: null, solution: null };
+
+  if (leftCol) {
+    if (vis.problem && vis.canvas) {
+      const probH = Math.round((bodyH - gap) * leftPct);
+      const canvasH = bodyH - gap - probH;
+      rects.problem = { x: leftCol.x, y: bodyY, w: leftCol.w, h: probH };
+      rects.canvas = { x: leftCol.x, y: bodyY + probH + gap, w: leftCol.w, h: canvasH };
+    } else if (vis.problem) {
+      rects.problem = { x: leftCol.x, y: bodyY, w: leftCol.w, h: bodyH };
+    } else if (vis.canvas) {
+      rects.canvas = { x: leftCol.x, y: bodyY, w: leftCol.w, h: bodyH };
+    }
+  }
+
+  if (rightCol) {
+    if (vis.gtkl && vis.solution) {
+      const gtklH = Math.round((bodyH - gap) * rightPct);
+      const solH = bodyH - gap - gtklH;
+      rects.gtkl = { x: rightCol.x, y: bodyY, w: rightCol.w, h: gtklH };
+      rects.solution = { x: rightCol.x, y: bodyY + gtklH + gap, w: rightCol.w, h: solH };
+    } else if (vis.gtkl) {
+      rects.gtkl = { x: rightCol.x, y: bodyY, w: rightCol.w, h: bodyH };
+    } else if (vis.solution) {
+      rects.solution = { x: rightCol.x, y: bodyY, w: rightCol.w, h: bodyH };
+    }
+  }
+
+  return rects;
+}
+
+async function preRenderLectureTypography(lesson, layout, panelFontSizes) {
+  const katexCss = buildKatexCssText();
+  const probFont = Math.max(12, Math.min(28, Number(panelFontSizes?.problem) || 15));
+  const gtklFont = Math.max(12, Math.min(28, Number(panelFontSizes?.gtkl) || 14));
+  const solFont = Math.max(12, Math.min(28, Number(panelFontSizes?.solution) || 15));
+
+  const probBox = layout.problem || { w: 600, h: 165 };
+  const gtklBox = layout.gtkl || { w: 600, h: 165 };
+  const solBox = layout.solution || { w: 600, h: 365 };
+
+  const probContentW = Math.max(120, probBox.w - 28);
+  const probContentH = Math.max(40, probBox.h - 40);
+  const problemHtml = `<div style="text-align:justify;">${renderTextWithMathHtml(lesson.problemText || '')}</div>`;
+  const problemImg = layout.problem
+    ? await renderHtmlBlockToImage({
+        html: problemHtml,
+        width: probContentW,
+        height: probContentH,
+        fontSize: probFont,
+        lineHeight: 1.44,
+        color: '#f1f5f9',
+        katexCss
+      })
+    : null;
+
+  const gtList = Array.isArray(lesson.gt) ? lesson.gt : [];
+  const klList = Array.isArray(lesson.kl) ? lesson.kl : [];
+  const gtContentW = Math.max(80, Math.floor((gtklBox.w - 36) / 2));
+  const gtContentH = Math.max(40, gtklBox.h - 40);
+
+  const gtHtml = gtList
+    .map(
+      (item) =>
+        `<div style="margin-bottom:4px;"><span style="color:#6ee7b7;font-weight:bold;">• </span>${renderTextWithMathHtml(item)}</div>`
+    )
+    .join('');
+  const klHtml = klList
+    .map(
+      (item) =>
+        `<div style="margin-bottom:4px;"><span style="color:#fcd34d;font-weight:bold;">• </span>${renderTextWithMathHtml(item)}</div>`
+    )
+    .join('');
+
+  const gtImg = layout.gtkl
+    ? await renderHtmlBlockToImage({
+        html: gtHtml || '<span style="color:#94a3b8;font-style:italic;">Chưa có GT</span>',
+        width: gtContentW,
+        height: gtContentH,
+        fontSize: gtklFont,
+        lineHeight: 1.42,
+        color: '#f1f5f9',
+        katexCss
+      })
+    : null;
+
+  const klImg = layout.gtkl
+    ? await renderHtmlBlockToImage({
+        html: klHtml || '<span style="color:#94a3b8;font-style:italic;">Chưa có KL</span>',
+        width: gtContentW,
+        height: gtContentH,
+        fontSize: gtklFont,
+        lineHeight: 1.42,
+        color: '#f1f5f9',
+        katexCss
+      })
+    : null;
+
+  const solutionSteps = Array.isArray(lesson.solutionSteps) ? lesson.solutionSteps : [];
+  const solItemW = Math.max(120, solBox.w - 44);
+  const solItemH = Math.max(44, Math.round(solFont * 3.8));
+  const solStepImages = [];
+
+  for (let i = 0; i < solutionSteps.length; i++) {
+    const step = solutionSteps[i];
+    const lineHtml = renderTextWithMathHtml(step.lineText || '');
+    const imgNormal = await renderHtmlBlockToImage({
+      html: lineHtml,
+      width: solItemW,
+      height: solItemH,
+      fontSize: solFont,
+      lineHeight: 1.44,
+      color: '#e2e8f0',
+      katexCss
+    });
+    const imgActive = await renderHtmlBlockToImage({
+      html: lineHtml,
+      width: solItemW,
+      height: solItemH,
+      fontSize: solFont,
+      lineHeight: 1.44,
+      color: '#ecfdf5',
+      katexCss
+    });
+    solStepImages.push({ imgNormal, imgActive, height: solItemH });
+  }
+
+  return {
+    problemImg,
+    gtImg,
+    klImg,
+    solStepImages,
+    solFont
+  };
+}
+
+function getBounds(geometry) {
+  const pts = Object.values(geometry?.points || {});
+  if (!pts.length) return { minX: -5, maxX: 5, minY: -5, maxY: 5 };
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  pts.forEach((p) => {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  });
+  if (geometry?.circles) {
+    geometry.circles.forEach((c) => {
+      const center = geometry.points?.[c.center];
+      if (center && typeof c.radius === 'number') {
+        minX = Math.min(minX, center.x - c.radius);
+        maxX = Math.max(maxX, center.x + c.radius);
+        minY = Math.min(minY, center.y - c.radius);
+        maxY = Math.max(maxY, center.y + c.radius);
+      }
+    });
+  }
+  return { minX, maxX, minY, maxY };
+}
+
+function drawRoundedRect(ctx, x, y, w, h, r) {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
+
+function drawGeometryScene(
+  ctx,
+  box,
+  geometry,
+  mode,
+  activeDrawStep,
+  activeSolveStep,
+  activeStepConfig,
+  drawProgress,
+  canvasOptions = {}
+) {
+  if (!box) return;
+  const { x: bx, y: by, w: bw, h: bh } = box;
+  const {
+    zoom = 1,
+    pan = { x: 0, y: 0 },
+    showGrid = true,
+    showLabels = true,
+    labelFontScale = 1
+  } = canvasOptions;
+
+  ctx.save();
+  drawRoundedRect(ctx, bx, by, bw, bh, 12);
+  ctx.fillStyle = '#0f172a';
+  ctx.fill();
+  ctx.strokeStyle = '#1e293b';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  const headerH = 30;
+  ctx.fillStyle = '#111c33';
+  ctx.beginPath();
+  ctx.moveTo(bx + 12, by);
+  ctx.arcTo(bx + bw, by, bx + bw, by + headerH, 12);
+  ctx.lineTo(bx + bw, by + headerH);
+  ctx.lineTo(bx, by + headerH);
+  ctx.arcTo(bx, by, bx + 12, by, 12);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#38bdf8';
+  ctx.font = 'bold 12px "Segoe UI", Arial, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('HÌNH VẼ MINH HỌA', bx + 14, by + headerH / 2);
+
+  if (activeStepConfig?.caption) {
+    ctx.fillStyle = '#fde68a';
+    ctx.font = '11px "Segoe UI", Arial, sans-serif';
+    ctx.textAlign = 'right';
+    const cap =
+      activeStepConfig.caption.length > 48
+        ? activeStepConfig.caption.slice(0, 46) + '…'
+        : activeStepConfig.caption;
+    ctx.fillText(cap, bx + bw - 14, by + headerH / 2);
+  }
+
+  const cx0 = bx;
+  const cy0 = by + headerH;
+  const cw = bw;
+  const ch = bh - headerH;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(cx0, cy0, cw, ch);
+  ctx.clip();
+
+  const safeZoom = Math.max(0.35, Math.min(3.5, Number(zoom) || 1));
+  const panX = Number(pan?.x) || 0;
+  const panY = Number(pan?.y) || 0;
+  const fontScale = Math.max(0.7, Math.min(1.8, Number(labelFontScale) || 1));
+
+  if (showGrid) {
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
+    ctx.lineWidth = 1;
+    const gridSize = 24 * safeZoom;
+    const offsetX = ((panX % gridSize) + gridSize) % gridSize;
+    const offsetY = ((panY % gridSize) + gridSize) % gridSize;
+    for (let gx = cx0 + offsetX; gx < cx0 + cw; gx += gridSize) {
+      ctx.beginPath();
+      ctx.moveTo(gx, cy0);
+      ctx.lineTo(gx, cy0 + ch);
+      ctx.stroke();
+    }
+    for (let gy = cy0 + offsetY; gy < cy0 + ch; gy += gridSize) {
+      ctx.beginPath();
+      ctx.moveTo(cx0, gy);
+      ctx.lineTo(cx0 + cw, gy);
+      ctx.stroke();
+    }
+  }
+
+  if (!geometry || !geometry.points) {
+    ctx.restore();
+    ctx.restore();
+    return;
+  }
+
+  const bounds = getBounds(geometry);
+  const spanX = Math.max(bounds.maxX - bounds.minX, 2);
+  const spanY = Math.max(bounds.maxY - bounds.minY, 2);
+  const padX = Math.max(46, cw * 0.14);
+  const padY = Math.max(44, ch * 0.16);
+  const availW = Math.max(cw - padX * 2, 60);
+  const availH = Math.max(ch - padY * 2, 60);
+  const baseScale = Math.min(availW / spanX, availH / spanY);
+  const scale = baseScale * safeZoom;
+  const centerX = (bounds.minX + bounds.maxX) / 2;
+  const centerY = (bounds.minY + bounds.maxY) / 2;
+
+  const toCanvas = (pt) => ({
+    x: cx0 + cw / 2 + (pt.x - centerX) * scale + panX,
+    y: cy0 + ch / 2 - (pt.y - centerY) * scale + panY
   });
 
-  const offscreen = document.createElement('canvas');
-  offscreen.width = boxW * dpr;
-  offscreen.height = boxH * dpr;
-  const octx = offscreen.getContext('2d');
-  octx.drawImage(img, 0, 0, boxW * dpr, boxH * dpr);
-  offscreen.toDataURL('image/png');
+  const visiblePoints = new Set();
+  const visibleSegments = new Map();
+  const visibleRays = new Map();
+  const visibleLines = new Map();
+  const visibleCircles = new Map();
+  const visibleArcs = new Map();
+  const visibleRightAngles = new Set();
+  const visibleAngleArcs = new Set();
+  const visibleTickMarks = new Set();
 
-  return { canvas: offscreen, width: boxW, height: boxH };
-}
+  const totalDrawSteps = geometry.drawOrder?.length || 0;
+  const effectiveDrawIdx = mode === 'solve' ? totalDrawSteps - 1 : activeDrawStep;
 
-/**
- * Kết xuất trước Đề bài (trên trái), GT–KL (trên phải) và Lời giải (dưới phải) bằng KaTeX
- */
-async function preRenderLectureTypography(lesson, leftW, rightW) {
-  try {
-    const katexCss = await getInlinedKatexCss();
-    const measureHost = document.createElement('div');
-    measureHost.style.cssText = [
-      'position:fixed',
-      'left:-99999px',
-      'top:0',
-      'font-family:Inter,system-ui,-apple-system,sans-serif',
-      'visibility:hidden',
-      'pointer-events:none'
-    ].join(';');
-    document.body.appendChild(measureHost);
+  for (let s = 0; s <= effectiveDrawIdx && s < totalDrawSteps; s++) {
+    const stepCfg = geometry.drawOrder[s];
+    if (!stepCfg) continue;
+    const isCurrentStep = mode === 'draw' && s === activeDrawStep;
+    const prog = isCurrentStep ? drawProgress : 1;
 
-    // 1. Đề bài (ô trên bên trái)
-    let problemAsset = null;
-    const problemText = String(lesson?.problemText || '').trim();
-    if (problemText) {
-      const pHtml = renderMathBlockHtml(problemText);
-      if (pHtml) {
-        problemAsset = await rasterizeKatexHtml({
-          htmlContent: pHtml,
-          width: leftW - 36,
-          fontSize: 15.5,
-          lineHeight: 1.42,
-          color: '#f1f5f9',
-          fontWeight: '400',
-          katexCss,
-          measureHost
-        });
-      }
-    }
-
-    // 2. Giả thiết (GT) & Kết luận (KL) (ô trên bên phải, chia 2 cột)
-    const givenList = Array.isArray(lesson?.given)
-      ? lesson.given.filter(Boolean)
-      : lesson?.given
-      ? [String(lesson.given)]
-      : [];
-    const proveList = Array.isArray(lesson?.prove)
-      ? lesson.prove.filter(Boolean)
-      : lesson?.prove
-      ? [String(lesson.prove)]
-      : [];
-
-    const gtKlColW = Math.floor((rightW - 52) / 2);
-
-    let givenAsset = null;
-    if (givenList.length > 0) {
-      const gHtml = givenList
-        .map((item) => renderMathBlockHtml(`• ${String(item).trim()}`))
-        .join('');
-      if (gHtml) {
-        givenAsset = await rasterizeKatexHtml({
-          htmlContent: gHtml,
-          width: gtKlColW,
-          fontSize: 15,
-          lineHeight: 1.38,
-          color: '#e2e8f0',
-          fontWeight: '400',
-          katexCss,
-          measureHost
-        });
-      }
-    }
-
-    let proveAsset = null;
-    if (proveList.length > 0) {
-      const kHtml = proveList
-        .map((item) => renderMathBlockHtml(`• ${String(item).trim()}`))
-        .join('');
-      if (kHtml) {
-        proveAsset = await rasterizeKatexHtml({
-          htmlContent: kHtml,
-          width: gtKlColW,
-          fontSize: 15,
-          lineHeight: 1.38,
-          color: '#e2e8f0',
-          fontWeight: '400',
-          katexCss,
-          measureHost
-        });
-      }
-    }
-
-    // 3. Các bước lời giải (ô dưới bên phải)
-    const solutionSteps = Array.isArray(lesson?.solutionSteps) ? lesson.solutionSteps : [];
-    const maxLineW = rightW - 44;
-    const solutionAssets = [];
-
-    for (const st of solutionSteps) {
-      const html = renderMathBlockHtml(st?.lineText || '');
-      if (!html) {
-        solutionAssets.push(null);
-        continue;
-      }
-      const normal = await rasterizeKatexHtml({
-        htmlContent: html,
-        width: maxLineW,
-        fontSize: 16.5,
-        lineHeight: 1.44,
-        color: '#cbd5e1',
-        fontWeight: '400',
-        katexCss,
-        measureHost
-      });
-      const active = await rasterizeKatexHtml({
-        htmlContent: html,
-        width: maxLineW,
-        fontSize: 16.5,
-        lineHeight: 1.44,
-        color: '#ecfdf5',
-        fontWeight: '600',
-        katexCss,
-        measureHost
-      });
-      solutionAssets.push({ normal, active });
-    }
-
-    measureHost.remove();
-    return { problemAsset, givenAsset, proveAsset, solutionAssets };
-  } catch {
-    return null;
+    (stepCfg.showPoints || []).forEach((p) => visiblePoints.add(p));
+    (stepCfg.drawSegments || []).forEach((segId) => visibleSegments.set(segId, prog));
+    (stepCfg.drawRays || []).forEach((rayId) => visibleRays.set(rayId, prog));
+    (stepCfg.drawLines || []).forEach((lineId) => visibleLines.set(lineId, prog));
+    (stepCfg.drawCircles || []).forEach((cId) => visibleCircles.set(cId, prog));
+    (stepCfg.drawArcs || []).forEach((aId) => visibleArcs.set(aId, prog));
+    (stepCfg.showRightAngles || []).forEach((raIdx) => visibleRightAngles.add(raIdx));
+    (stepCfg.showAngleArcs || []).forEach((aaIdx) => visibleAngleArcs.add(aaIdx));
+    (stepCfg.showTickMarks || []).forEach((tmIdx) => visibleTickMarks.add(tmIdx));
   }
-}
 
-function wrapCleanText(ctx, text, maxWidth) {
-  const clean = String(text || '')
-    .replace(/\$/g, '')
-    .replace(/\\dfrac\{([^{}]+)\}\{([^{}]+)\}/g, '($1)/($2)')
-    .replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '($1)/($2)')
-    .replace(/\\sqrt\{([^{}]+)\}/g, '√($1)')
-    .replace(/\\widehat\{([^{}]+)\}/g, '∠$1')
-    .replace(/\\triangle/g, '△')
-    .replace(/\\perp/g, '⊥')
-    .replace(/\\parallel/g, '∥')
-    .replace(/\\Rightarrow/g, '⇒')
-    .replace(/\\Leftrightarrow/g, '⇔')
-    .replace(/\\approx/g, '≈')
-    .replace(/\\pi/g, 'π')
-    .replace(/\\cdot/g, '·')
-    .replace(/\\times/g, '×')
-    .replace(/\\text\{([^{}]+)\}/g, '$1')
-    .replace(/\^\\circ/g, '°')
-    .replace(/\^2/g, '²')
-    .replace(/\^3/g, '³')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-  if (!clean) return [];
-  const words = clean.split(' ');
-  const lines = [];
-  let line = '';
-
-  for (const w of words) {
-    const test = line ? `${line} ${w}` : w;
-    if (ctx.measureText(test).width > maxWidth && line) {
-      lines.push(line);
-      line = w;
-    } else {
-      line = test;
-    }
+  let highlightPoints = new Set();
+  let highlightSegments = new Set();
+  if (mode === 'solve' && activeStepConfig) {
+    (activeStepConfig.highlightPoints || []).forEach((p) => highlightPoints.add(p));
+    (activeStepConfig.highlightSegments || []).forEach((s) => highlightSegments.add(s));
+  } else if (mode === 'draw' && activeStepConfig) {
+    (activeStepConfig.showPoints || []).forEach((p) => highlightPoints.add(p));
+    (activeStepConfig.drawSegments || []).forEach((s) => highlightSegments.add(s));
   }
-  if (line) lines.push(line);
-  return lines;
+
+  // Tô vùng tô bóng (shadedRegions / shadedSectors) nếu có trong geometry
+  (geometry.shadedRegions || []).forEach((reg) => {
+    if (reg.showAtStep !== undefined && effectiveDrawIdx < reg.showAtStep) return;
+    const pts = (reg.points || [])
+      .map((pid) => geometry.points[pid])
+      .filter(Boolean)
+      .map(toCanvas);
+    if (pts.length >= 3) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+      ctx.closePath();
+      ctx.fillStyle = reg.fill || 'rgba(56, 189, 248, 0.14)';
+      ctx.fill();
+      ctx.restore();
+    }
+  });
+
+  // 1. Vẽ đường tròn
+  (geometry.circles || []).forEach((circle) => {
+    if (!visibleCircles.has(circle.id)) return;
+    const prog = visibleCircles.get(circle.id);
+    const cPt = geometry.points[circle.center];
+    if (!cPt) return;
+    const center = toCanvas(cPt);
+    const rPx = circle.radius * scale;
+    const startAng = circle.startAngle ?? 0;
+    const endAng = circle.endAngle ?? Math.PI * 2;
+    const curEnd = startAng + (endAng - startAng) * prog;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(center.x, center.y, rPx, -startAng, -curEnd, true);
+    ctx.strokeStyle = circle.color || '#38bdf8';
+    ctx.lineWidth = circle.width || 2;
+    if (circle.dashed) ctx.setLineDash([6, 4]);
+    ctx.stroke();
+    ctx.restore();
+  });
+
+  // 2. Vẽ cung tròn phụ
+  (geometry.arcs || []).forEach((arc) => {
+    if (!visibleArcs.has(arc.id)) return;
+    const prog = visibleArcs.get(arc.id);
+    const cPt = geometry.points[arc.center];
+    if (!cPt) return;
+    const center = toCanvas(cPt);
+    const rPx = arc.radius * scale;
+    const startAng = arc.startAngle ?? 0;
+    const endAng = arc.endAngle ?? Math.PI;
+    const curEnd = startAng + (endAng - startAng) * prog;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(center.x, center.y, rPx, -startAng, -curEnd, true);
+    ctx.strokeStyle = arc.color || '#f59e0b';
+    ctx.lineWidth = arc.width || 1.6;
+    ctx.setLineDash([4, 3]);
+    ctx.stroke();
+    ctx.restore();
+  });
+
+  // 3. Vẽ đường thẳng vô hạn
+  (geometry.lines || []).forEach((line) => {
+    if (!visibleLines.has(line.id)) return;
+    const prog = visibleLines.get(line.id);
+    const p1 = geometry.points[line.p1];
+    const p2 = geometry.points[line.p2];
+    if (!p1 || !p2) return;
+    const c1 = toCanvas(p1);
+    const c2 = toCanvas(p2);
+    const dx = c2.x - c1.x;
+    const dy = c2.y - c1.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-3) return;
+    const ux = dx / len;
+    const uy = dy / len;
+    const extend = Math.max(cw, ch) * 1.4;
+    const start = { x: c1.x - ux * extend, y: c1.y - uy * extend };
+    const fullEnd = { x: c2.x + ux * extend, y: c2.y + uy * extend };
+    const curEnd = {
+      x: start.x + (fullEnd.x - start.x) * prog,
+      y: start.y + (fullEnd.y - start.y) * prog
+    };
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(start.x, start.y);
+    ctx.lineTo(curEnd.x, curEnd.y);
+    ctx.strokeStyle = line.color || '#94a3b8';
+    ctx.lineWidth = line.width || 1.8;
+    if (line.dashed) ctx.setLineDash([6, 4]);
+    ctx.stroke();
+    ctx.restore();
+  });
+
+  // 4. Vẽ tia
+  (geometry.rays || []).forEach((ray) => {
+    if (!visibleRays.has(ray.id)) return;
+    const prog = visibleRays.get(ray.id);
+    const pFrom = geometry.points[ray.from];
+    const pThrough = geometry.points[ray.through];
+    if (!pFrom || !pThrough) return;
+    const c1 = toCanvas(pFrom);
+    const c2 = toCanvas(pThrough);
+    const dx = c2.x - c1.x;
+    const dy = c2.y - c1.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-3) return;
+    const ux = dx / len;
+    const uy = dy / len;
+    const extend = Math.max(cw, ch) * 1.3;
+    const fullEnd = { x: c1.x + ux * extend, y: c1.y + uy * extend };
+    const curEnd = {
+      x: c1.x + (fullEnd.x - c1.x) * prog,
+      y: c1.y + (fullEnd.y - c1.y) * prog
+    };
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(c1.x, c1.y);
+    ctx.lineTo(curEnd.x, curEnd.y);
+    ctx.strokeStyle = ray.color || '#38bdf8';
+    ctx.lineWidth = ray.width || 2;
+    if (ray.dashed) ctx.setLineDash([6, 4]);
+    ctx.stroke();
+    ctx.restore();
+  });
+
+  // 5. Vẽ đoạn thẳng
+  (geometry.segments || []).forEach((seg) => {
+    if (!visibleSegments.has(seg.id)) return;
+    const prog = visibleSegments.get(seg.id);
+    const p1 = geometry.points[seg.from];
+    const p2 = geometry.points[seg.to];
+    if (!p1 || !p2) return;
+    const c1 = toCanvas(p1);
+    const c2 = toCanvas(p2);
+    const curX = c1.x + (c2.x - c1.x) * prog;
+    const curY = c1.y + (c2.y - c1.y) * prog;
+    const isHl = highlightSegments.has(seg.id);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(c1.x, c1.y);
+    ctx.lineTo(curX, curY);
+    ctx.strokeStyle = isHl ? '#fbbf24' : seg.color || '#e2e8f0';
+    ctx.lineWidth = isHl ? 3.4 : seg.width || 2.2;
+    if (seg.dashed) ctx.setLineDash([6, 5]);
+    ctx.stroke();
+    ctx.restore();
+
+    if (showLabels && seg.label && prog >= 0.85) {
+      const mx = (c1.x + c2.x) / 2;
+      const my = (c1.y + c2.y) / 2;
+      ctx.save();
+      ctx.fillStyle = '#fde68a';
+      ctx.font = `italic ${Math.round(13 * fontScale)}px "Times New Roman", serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(seg.label, mx + (seg.labelOffsetX || 0), my - 4 + (seg.labelOffsetY || 0));
+      ctx.restore();
+    }
+  });
+
+  // 6. Ký hiệu góc vuông
+  (geometry.rightAngles || []).forEach((ra, idx) => {
+    if (!visibleRightAngles.has(idx)) return;
+    const v = geometry.points[ra.vertex];
+    const p1 = geometry.points[ra.p1];
+    const p2 = geometry.points[ra.p2];
+    if (!v || !p1 || !p2) return;
+    const cv = toCanvas(v);
+    const c1 = toCanvas(p1);
+    const c2 = toCanvas(p2);
+    const d1x = c1.x - cv.x;
+    const d1y = c1.y - cv.y;
+    const d2x = c2.x - cv.x;
+    const d2y = c2.y - cv.y;
+    const l1 = Math.hypot(d1x, d1y);
+    const l2 = Math.hypot(d2x, d2y);
+    if (l1 < 1e-3 || l2 < 1e-3) return;
+    const sz = Math.min(13, l1 * 0.25, l2 * 0.25);
+    const u1 = { x: (d1x / l1) * sz, y: (d1y / l1) * sz };
+    const u2 = { x: (d2x / l2) * sz, y: (d2y / l2) * sz };
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(cv.x + u1.x, cv.y + u1.y);
+    ctx.lineTo(cv.x + u1.x + u2.x, cv.y + u1.y + u2.y);
+    ctx.lineTo(cv.x + u2.x, cv.y + u2.y);
+    ctx.strokeStyle = '#34d399';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.restore();
+  });
+
+  // 7. Vòng cung đánh dấu góc
+  (geometry.angleArcs || []).forEach((aa, idx) => {
+    if (!visibleAngleArcs.has(idx)) return;
+    const v = geometry.points[aa.vertex];
+    const p1 = geometry.points[aa.p1];
+    const p2 = geometry.points[aa.p2];
+    if (!v || !p1 || !p2) return;
+    const cv = toCanvas(v);
+    const c1 = toCanvas(p1);
+    const c2 = toCanvas(p2);
+    const a1 = Math.atan2(c1.y - cv.y, c1.x - cv.x);
+    const a2 = Math.atan2(c2.y - cv.y, c2.x - cv.x);
+    let diff = a2 - a1;
+    while (diff <= -Math.PI) diff += Math.PI * 2;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    const r = aa.radius || 20;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cv.x, cv.y, r, a1, a1 + diff, diff < 0);
+    ctx.strokeStyle = aa.color || '#f472b6';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    if (showLabels && aa.label) {
+      const midA = a1 + diff / 2;
+      ctx.fillStyle = aa.color || '#fbcfe8';
+      ctx.font = `${Math.round(12 * fontScale)}px "Times New Roman", serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(aa.label, cv.x + Math.cos(midA) * (r + 12), cv.y + Math.sin(midA) * (r + 12));
+    }
+    ctx.restore();
+  });
+
+  // 8. Vạch đánh dấu đoạn bằng nhau
+  (geometry.tickMarks || []).forEach((tm, idx) => {
+    if (!visibleTickMarks.has(idx)) return;
+    const seg = (geometry.segments || []).find((s) => s.id === tm.segment);
+    if (!seg) return;
+    const p1 = geometry.points[seg.from];
+    const p2 = geometry.points[seg.to];
+    if (!p1 || !p2) return;
+    const c1 = toCanvas(p1);
+    const c2 = toCanvas(p2);
+    const mx = (c1.x + c2.x) / 2;
+    const my = (c1.y + c2.y) / 2;
+    const dx = c2.x - c1.x;
+    const dy = c2.y - c1.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-3) return;
+    const nx = -dy / len;
+    const ny = dx / len;
+    const ux = dx / len;
+    const uy = dy / len;
+    const count = tm.count || 1;
+    const spacing = 4;
+    const halfTick = 5;
+
+    ctx.save();
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 1.6;
+    for (let k = 0; k < count; k++) {
+      const shift = (k - (count - 1) / 2) * spacing;
+      const px = mx + ux * shift;
+      const py = my + uy * shift;
+      ctx.beginPath();
+      ctx.moveTo(px - nx * halfTick, py - ny * halfTick);
+      ctx.lineTo(px + nx * halfTick, py + ny * halfTick);
+      ctx.stroke();
+    }
+    ctx.restore();
+  });
+
+  // 9. Vẽ các điểm & nhãn tên điểm
+  Object.entries(geometry.points).forEach(([id, pt]) => {
+    if (!visiblePoints.has(id)) return;
+    const c = toCanvas(pt);
+    const isHl = highlightPoints.has(id);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, isHl ? 5 : 3.5, 0, Math.PI * 2);
+    ctx.fillStyle = isHl ? '#fbbf24' : '#f8fafc';
+    ctx.fill();
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    if (showLabels) {
+      const ox = pt.labelOffsetX ?? 8;
+      const oy = pt.labelOffsetY ?? -8;
+      ctx.fillStyle = isHl ? '#fde047' : '#f8fafc';
+      ctx.font = `bold ${Math.round(14 * fontScale)}px "Times New Roman", serif`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(pt.label || id, c.x + ox, c.y + oy);
+    }
+    ctx.restore();
+  });
+
+  ctx.restore();
+  ctx.restore();
 }
 
-/**
- * Tạo hàm vẽ từng khung hình HD 1280x720 đồng nhất 100% với bố cục 4 khung của Web
- */
 function createFrameRenderer({
   ctx,
   W,
@@ -332,744 +855,319 @@ function createFrameRenderer({
   lesson,
   hasAudio,
   totalDurationSec,
-  preRendered
+  preRendered,
+  layout,
+  canvasOptions,
+  showAllSolution
 }) {
-  const drawingSteps = lesson?.drawingSteps || [];
-  const solutionSteps = lesson?.solutionSteps || [];
-  const totalDraw = drawingSteps.length;
-  const totalSolve = solutionSteps.length;
-  const totalSteps = Math.max(1, totalDraw + totalSolve);
-  const timeline = Array.isArray(lesson?.audioTimeline) ? lesson.audioTimeline : [];
-  const fallbackStepDuration = 2.4;
+  const drawingSteps = Array.isArray(lesson.drawingSteps) ? lesson.drawingSteps : [];
+  const solutionSteps = Array.isArray(lesson.solutionSteps) ? lesson.solutionSteps : [];
 
-  const leftX = 20;
-  const leftW = 610;
-  const rightX = 646;
-  const rightW = 614;
-  const topY = 66;
-  const bottomLimitY = 618;
+  const headerH = 44;
+  const footerH = 26;
 
-  // Tính chiều cao đồng bộ cho hàng trên (ĐỀ BÀI bên trái & GT-KL bên phải)
-  const pAsset = preRendered?.problemAsset || null;
-  const gAsset = preRendered?.givenAsset || null;
-  const kAsset = preRendered?.proveAsset || null;
-
-  const neededLeftTopH = pAsset ? 38 + pAsset.height + 10 : 112;
-  const neededRightTopH =
-    gAsset || kAsset
-      ? 56 + Math.max(gAsset?.height || 0, kAsset?.height || 0) + 10
-      : 112;
-
-  const topRowH = Math.min(182, Math.max(114, neededLeftTopH, neededRightTopH));
-  const bottomRowY = topY + topRowH + 10;
-  const bottomRowH = bottomLimitY - bottomRowY;
-
-  return (elapsedSec) => {
-    let mode = 'draw';
-    let drawIdx = 0;
-    let solveIdx = -1;
-    let drawProg = 1;
-
-    if (hasAudio && timeline.length > 0) {
-      const hit =
-        timeline.find((it) => elapsedSec >= it.startSec && elapsedSec < it.endSec) ||
-        timeline[timeline.length - 1];
-      const idx = hit ? hit.stepIndex : 0;
-      if (idx < totalDraw) {
-        mode = 'draw';
-        drawIdx = idx;
-        const span = Math.max(0.2, hit.endSec - hit.startSec);
-        drawProg = Math.min(1, Math.max(0.08, (elapsedSec - hit.startSec) / (span * 0.75)));
-      } else {
-        mode = 'solve';
-        drawIdx = Math.max(0, totalDraw - 1);
-        solveIdx = Math.min(totalSolve - 1, Math.max(0, idx - totalDraw));
-      }
-    } else {
-      const stepDur = hasAudio
-        ? totalDurationSec / totalSteps
-        : fallbackStepDuration;
-      const globalIdx = Math.min(totalSteps - 1, Math.floor(elapsedSec / Math.max(0.2, stepDur)));
-      const localSec = elapsedSec - globalIdx * stepDur;
-      if (globalIdx < totalDraw) {
-        mode = 'draw';
-        drawIdx = globalIdx;
-        drawProg = Math.min(1, Math.max(0.08, localSec / Math.max(0.15, stepDur * 0.75)));
-      } else {
-        mode = 'solve';
-        drawIdx = Math.max(0, totalDraw - 1);
-        solveIdx = Math.min(totalSolve - 1, Math.max(0, globalIdx - totalDraw));
-      }
-    }
-
-    const activeCfg =
-      mode === 'draw' ? drawingSteps[drawIdx] || null : solutionSteps[solveIdx] || null;
-
-    // 1. Nền tổng thể
-    ctx.fillStyle = '#090f1d';
+  return function drawFrameAtTime(elapsedSec) {
+    ctx.fillStyle = '#020617';
     ctx.fillRect(0, 0, W, H);
 
-    // 2. Thanh tiêu đề trên cùng
+    // Thanh tiêu đề trên cùng
     ctx.fillStyle = '#0f172a';
-    ctx.fillRect(0, 0, W, 56);
+    ctx.fillRect(0, 0, W, headerH);
     ctx.strokeStyle = '#1e293b';
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(0, 56);
-    ctx.lineTo(W, 56);
-    ctx.stroke();
-
-    ctx.fillStyle = '#34d399';
-    ctx.font = 'bold 14px Inter, system-ui, sans-serif';
-    ctx.fillText(`${lesson?.grade || 'Toán THCS'} • ${lesson?.topic || ''}`, 24, 22);
-
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = 'bold 18px Inter, system-ui, sans-serif';
-    ctx.fillText(lesson?.title || 'Bài giảng Hình học THCS', 24, 45);
-
-    // 3. KHUNG TRÊN BÊN TRÁI: ĐỀ BÀI (giống hệt Web)
-    ctx.fillStyle = '#0f172a';
-    ctx.beginPath();
-    ctx.roundRect(leftX, topY, leftW, topRowH, 12);
-    ctx.fill();
-    ctx.strokeStyle = '#1e293b';
-    ctx.lineWidth = 1.5;
+    ctx.moveTo(0, headerH);
+    ctx.lineTo(W, headerH);
     ctx.stroke();
 
     ctx.fillStyle = '#38bdf8';
-    ctx.font = 'bold 13.5px Inter, system-ui, sans-serif';
-    ctx.fillText('ĐỀ BÀI', leftX + 18, topY + 21);
+    ctx.font = 'bold 14px "Segoe UI", Arial, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    const gradeTag = lesson.grade ? `[Toán ${lesson.grade}] ` : '';
+    const titleStr = `${gradeTag}${lesson.title || 'Bài giảng Hình học THCS'}`;
+    ctx.fillText(titleStr, 16, headerH / 2);
 
-    ctx.strokeStyle = '#1e293b';
-    ctx.beginPath();
-    ctx.moveTo(leftX, topY + 29);
-    ctx.lineTo(leftX + leftW, topY + 29);
-    ctx.stroke();
+    // Sử dụng ĐÚNG hàm đồng bộ thời gian với trình phát web (timelineHelper.js)
+    const visualState = resolveVisualStateAtTime(lesson, elapsedSec, totalDurationSec);
+    const mode = visualState.mode;
+    const drawStepIdx = visualState.drawStepIdx;
+    const solveStepIdx = visualState.solveStepIdx;
+    const drawProgress = visualState.drawProgress;
 
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(leftX + 8, topY + 32, leftW - 16, topRowH - 36);
-    ctx.clip();
+    const activeStepConfig =
+      mode === 'draw' ? drawingSteps[drawStepIdx] || null : solutionSteps[solveStepIdx] || null;
 
-    if (pAsset) {
-      ctx.drawImage(
-        pAsset.canvas,
-        leftX + 18,
-        topY + 35,
-        pAsset.width,
-        pAsset.height
-      );
-    } else if (lesson?.problemText) {
-      ctx.fillStyle = '#f1f5f9';
-      ctx.font = '13.5px Inter, system-ui, sans-serif';
-      const pLines = wrapCleanText(ctx, lesson.problemText, leftW - 36);
-      let py = topY + 49;
-      pLines.forEach((ln) => {
-        ctx.fillText(ln, leftX + 18, py);
-        py += 19;
-      });
-    }
-    ctx.restore();
+    ctx.fillStyle = mode === 'draw' ? '#38bdf8' : '#34d399';
+    ctx.font = 'bold 12px "Segoe UI", Arial, sans-serif';
+    ctx.textAlign = 'right';
+    const statusLabel =
+      mode === 'draw'
+        ? `Bước dựng hình ${Math.min(drawStepIdx + 1, Math.max(1, drawingSteps.length))}/${Math.max(1, drawingSteps.length)}`
+        : `Bước giải ${Math.min(solveStepIdx + 1, Math.max(1, solutionSteps.length))}/${Math.max(1, solutionSteps.length)}`;
+    ctx.fillText(statusLabel, W - 16, headerH / 2);
 
-    // 4. KHUNG TRÊN BÊN PHẢI: GT - KL (giống hệt Web)
-    ctx.fillStyle = '#0f172a';
-    ctx.beginPath();
-    ctx.roundRect(rightX, topY, rightW, topRowH, 12);
-    ctx.fill();
-    ctx.strokeStyle = '#1e293b';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-
-    ctx.fillStyle = '#34d399';
-    ctx.font = 'bold 13.5px Inter, system-ui, sans-serif';
-    ctx.fillText('GT - KL', rightX + 18, topY + 21);
-
-    ctx.strokeStyle = '#1e293b';
-    ctx.beginPath();
-    ctx.moveTo(rightX, topY + 29);
-    ctx.lineTo(rightX + rightW, topY + 29);
-    ctx.stroke();
-
-    const midColX = rightX + Math.floor(rightW / 2);
-    ctx.strokeStyle = '#1e293b';
-    ctx.beginPath();
-    ctx.moveTo(midColX, topY + 33);
-    ctx.lineTo(midColX, topY + topRowH - 6);
-    ctx.stroke();
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(rightX + 8, topY + 31, rightW - 16, topRowH - 35);
-    ctx.clip();
-
-    ctx.fillStyle = '#38bdf8';
-    ctx.font = 'bold 12.5px Inter, system-ui, sans-serif';
-    ctx.fillText('Giả thiết (GT):', rightX + 18, topY + 46);
-    if (gAsset) {
-      ctx.drawImage(
-        gAsset.canvas,
-        rightX + 18,
-        topY + 51,
-        gAsset.width,
-        gAsset.height
-      );
-    }
-
-    ctx.fillStyle = '#34d399';
-    ctx.fillText('Kết luận (KL):', midColX + 14, topY + 46);
-    if (kAsset) {
-      ctx.drawImage(
-        kAsset.canvas,
-        midColX + 14,
-        topY + 51,
-        kAsset.width,
-        kAsset.height
-      );
-    }
-    ctx.restore();
-
-    // 5. KHUNG DƯỚI BÊN TRÁI: HÌNH VẼ ĐỘNG (ngay dưới ĐỀ BÀI)
-    ctx.save();
-    ctx.beginPath();
-    ctx.roundRect(leftX, bottomRowY, leftW, bottomRowH, 12);
-    ctx.clip();
-    ctx.translate(leftX, bottomRowY);
-    renderGeometryScene(ctx, leftW, bottomRowH, {
-      geometry: lesson?.geometry,
-      mode,
-      activeDrawStep: drawIdx,
-      activeSolveStep: solveIdx,
-      activeStepConfig: activeCfg,
-      drawProgress: drawProg,
-      zoom: 1,
-      showGrid: true,
-      showLabels: true,
-      padTop: 26,
-      padBottom: 18,
-      padX: 22
-    });
-    ctx.restore();
-
-    ctx.strokeStyle = '#1e293b';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.roundRect(leftX, bottomRowY, leftW, bottomRowH, 12);
-    ctx.stroke();
-
-    // 6. KHUNG DƯỚI BÊN PHẢI: LỜI GIẢI CHI TIẾT (ngay dưới GT - KL)
-    ctx.fillStyle = '#0f172a';
-    ctx.beginPath();
-    ctx.roundRect(rightX, bottomRowY, rightW, bottomRowH, 12);
-    ctx.fill();
-    ctx.strokeStyle = '#1e293b';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-
-    ctx.fillStyle = '#34d399';
-    ctx.font = 'bold 13.5px Inter, system-ui, sans-serif';
-    ctx.fillText('LỜI GIẢI CHI TIẾT', rightX + 18, bottomRowY + 21);
-
-    const stepBadgeText =
-      mode === 'solve' && solveIdx >= 0
-        ? `${solveIdx + 1} / ${totalSolve}`
-        : `0 / ${totalSolve}`;
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '600 12.5px Inter, system-ui, sans-serif';
-    const badgeW = ctx.measureText(stepBadgeText).width;
-    ctx.fillText(stepBadgeText, rightX + rightW - 18 - badgeW, bottomRowY + 21);
-
-    ctx.strokeStyle = '#1e293b';
-    ctx.beginPath();
-    ctx.moveTo(rightX, bottomRowY + 29);
-    ctx.lineTo(rightX + rightW, bottomRowY + 29);
-    ctx.stroke();
-
-    const visibleSteps =
-      mode === 'solve' && solveIdx >= 0 ? solutionSteps.slice(0, solveIdx + 1) : [];
-
-    if (visibleSteps.length === 0) {
-      ctx.fillStyle = '#94a3b8';
-      ctx.font = '14px Inter, system-ui, sans-serif';
-      ctx.fillText(
-        `Đang dựng hình theo giả thiết (Bước ${Math.min(drawIdx + 1, Math.max(1, totalDraw))}/${Math.max(1, totalDraw)})...`,
-        rightX + 18,
-        bottomRowY + 58
-      );
-      ctx.fillStyle = '#64748b';
-      ctx.font = '13.5px Inter, system-ui, sans-serif';
-      ctx.fillText(
-        'Các bước chứng minh chi tiết sẽ hiển thị ngay sau khi dựng xong hình.',
-        rightX + 18,
-        bottomRowY + 82
-      );
-    } else {
-      let cursorY = bottomRowY + 40;
-      const maxLineW = rightW - 44;
-
-      const renderedBlocks = visibleSteps.map((st, idx) => {
-        const isCurrent = idx === solveIdx;
-        const katexPair = preRendered?.solutionAssets?.[idx] || null;
-        const katexAsset = katexPair ? (isCurrent ? katexPair.active : katexPair.normal) : null;
-
-        if (katexAsset) {
-          return {
-            idx,
-            isCurrent,
-            katexAsset,
-            height: katexAsset.height
-          };
-        }
-
-        const fallbackLines = wrapCleanText(ctx, st.lineText, maxLineW);
-        return {
-          idx,
-          isCurrent,
-          katexAsset: null,
-          lines: fallbackLines,
-          height: Math.max(22, fallbackLines.length * 22)
-        };
-      });
-
-      const totalTextHeight = renderedBlocks.reduce(
-        (sum, b) => sum + b.height + 13,
-        0
-      );
-      const availTextHeight = bottomRowH - 42;
-      if (totalTextHeight > availTextHeight) {
-        cursorY -= totalTextHeight - availTextHeight;
-      }
-
+    // Ô 1: ĐỀ BÀI
+    if (layout.problem) {
+      const { x: px, y: py, w: pw, h: ph } = layout.problem;
       ctx.save();
-      ctx.beginPath();
-      ctx.rect(rightX + 8, bottomRowY + 32, rightW - 16, bottomRowH - 38);
-      ctx.clip();
+      drawRoundedRect(ctx, px, py, pw, ph, 12);
+      ctx.fillStyle = '#0f172a';
+      ctx.fill();
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
 
-      renderedBlocks.forEach((blk) => {
-        const boxH = blk.height + 9;
-        if (blk.isCurrent) {
-          ctx.fillStyle = 'rgba(16, 185, 129, 0.16)';
-          ctx.beginPath();
-          ctx.roundRect(rightX + 14, cursorY - 4, rightW - 28, boxH, 8);
-          ctx.fill();
-        }
+      ctx.fillStyle = '#93c5fd';
+      ctx.font = 'bold 12px "Segoe UI", Arial, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText('ĐỀ BÀI', px + 14, py + 10);
 
-        if (blk.katexAsset) {
-          ctx.drawImage(
-            blk.katexAsset.canvas,
-            rightX + 22,
-            cursorY + 1,
-            blk.katexAsset.width,
-            blk.katexAsset.height
-          );
-        } else {
-          ctx.fillStyle = blk.isCurrent ? '#ecfdf5' : '#cbd5e1';
-          ctx.font = blk.isCurrent
-            ? '600 14.5px Inter, system-ui, sans-serif'
-            : '14.5px Inter, system-ui, sans-serif';
-          let lineY = cursorY + 15;
-          blk.lines.forEach((ln) => {
-            ctx.fillText(ln, rightX + 22, lineY);
-            lineY += 22;
-          });
-        }
-
-        cursorY += boxH + 4;
-      });
+      if (preRendered.problemImg) {
+        ctx.drawImage(preRendered.problemImg, px + 14, py + 30);
+      }
       ctx.restore();
     }
 
-    // 7. Thanh lời thuyết minh dưới cùng
-    const subY = 626;
-    const subH = 78;
-    ctx.fillStyle = '#0f172a';
-    ctx.beginPath();
-    ctx.roundRect(20, subY, W - 40, subH, 12);
-    ctx.fill();
-    ctx.strokeStyle = '#334155';
-    ctx.stroke();
-
-    const speechText =
-      activeCfg?.voiceExplanation || activeCfg?.caption || activeCfg?.lineText || '';
-    ctx.fillStyle = '#38bdf8';
-    ctx.font = 'bold 13px Inter, system-ui, sans-serif';
-    ctx.fillText('LỜI THUYẾT MINH:', 36, subY + 24);
-
-    ctx.fillStyle = '#f1f5f9';
-    ctx.font = '17px Inter, system-ui, sans-serif';
-    const subLines = wrapCleanText(ctx, speechText, W - 210).slice(0, 2);
-    subLines.forEach((sl, i) => {
-      ctx.fillText(sl, 175, subY + 24 + i * 24);
-    });
-  };
-}
-
-/**
- * Luồng chính (siêu nhanh): Kết xuất offline bằng WebCodecs (H.264 + AAC) -> tệp .mp4
- */
-async function exportFastWebCodecsMp4({
-  canvas,
-  ctx,
-  drawFrameAtTime,
-  audioUrl,
-  totalDurationSecFallback,
-  onProgress,
-  signal
-}) {
-  if (typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') {
-    return null;
-  }
-
-  const W = canvas.width;
-  const H = canvas.height;
-  const fps = 24;
-
-  const videoCodecCandidates = [
-    'avc1.4d002a',
-    'avc1.42001f',
-    'avc1.640028'
-  ];
-  const accelModes = ['prefer-software', 'no-preference'];
-
-  let supportedVideoConfig = null;
-  outerLoop: for (const hardwareAcceleration of accelModes) {
-    for (const codec of videoCodecCandidates) {
-      try {
-        const check = await VideoEncoder.isConfigSupported({
-          codec,
-          width: W,
-          height: H,
-          bitrate: 3_000_000,
-          framerate: fps,
-          hardwareAcceleration,
-          avc: { format: 'avc' }
-        });
-        if (check?.supported) {
-          supportedVideoConfig = check.config;
-          break outerLoop;
-        }
-      } catch {
-        // thử cấu hình tiếp theo
-      }
-    }
-  }
-
-  if (!supportedVideoConfig) return null;
-
-  let decodedAudio = null;
-  if (audioUrl) {
-    try {
-      const resp = await fetch(audioUrl);
-      const arrayBuf = await resp.arrayBuffer();
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      const actx = new AudioCtx();
-      try {
-        decodedAudio = await actx.decodeAudioData(arrayBuf);
-      } finally {
-        actx.close().catch(() => {});
-      }
-    } catch {
-      decodedAudio = null;
-    }
-  }
-
-  const totalDurationSec =
-    decodedAudio && Number.isFinite(decodedAudio.duration) && decodedAudio.duration > 0
-      ? decodedAudio.duration
-      : totalDurationSecFallback;
-
-  const sampleRate = decodedAudio ? decodedAudio.sampleRate : 48000;
-  const channels = decodedAudio ? Math.min(2, Math.max(1, decodedAudio.numberOfChannels)) : 2;
-
-  const muxer = new SimpleMp4Muxer({
-    width: W,
-    height: H,
-    fps,
-    sampleRate,
-    channels
-  });
-
-  if (decodedAudio && typeof AudioEncoder !== 'undefined' && typeof AudioData !== 'undefined') {
-    try {
-      const aCheck = await AudioEncoder.isConfigSupported({
-        codec: 'mp4a.40.2',
-        sampleRate,
-        numberOfChannels: channels,
-        bitrate: 128_000
-      });
-
-      if (aCheck?.supported) {
-        let aError = null;
-        const audioEncoder = new AudioEncoder({
-          output: (chunk, meta) => muxer.addAudioChunk(chunk, meta),
-          error: (err) => {
-            aError = err;
-          }
-        });
-        audioEncoder.configure(aCheck.config);
-
-        const totalSamples = decodedAudio.length;
-        const chunkSamples = 1024;
-        const ch0 = decodedAudio.getChannelData(0);
-        const ch1 = channels > 1 ? decodedAudio.getChannelData(1) : ch0;
-
-        for (let offset = 0; offset < totalSamples; offset += chunkSamples) {
-          if (signal?.aborted) throw new Error('ABORTED');
-          if (aError) break;
-          const frameCount = Math.min(chunkSamples, totalSamples - offset);
-          const planar = new Float32Array(frameCount * channels);
-          planar.set(ch0.subarray(offset, offset + frameCount), 0);
-          if (channels > 1) {
-            planar.set(ch1.subarray(offset, offset + frameCount), frameCount);
-          }
-
-          const timestampUs = Math.round((offset / sampleRate) * 1_000_000);
-          const audioData = new AudioData({
-            format: 'f32-planar',
-            sampleRate,
-            numberOfFrames: frameCount,
-            numberOfChannels: channels,
-            timestamp: timestampUs,
-            data: planar
-          });
-          audioEncoder.encode(audioData);
-          audioData.close();
-        }
-
-        await audioEncoder.flush();
-        audioEncoder.close();
-      }
-    } catch (e) {
-      if (e?.message === 'ABORTED') throw e;
-    }
-  }
-
-  onProgress?.(8);
-
-  let videoEncoder = null;
-  try {
-    let vError = null;
-    videoEncoder = new VideoEncoder({
-      output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
-      error: (err) => {
-        vError = err;
-      }
-    });
-    videoEncoder.configure(supportedVideoConfig);
-
-    const totalFrames = Math.max(1, Math.ceil(totalDurationSec * fps));
-    const frameDurationUs = Math.round(1_000_000 / fps);
-    const renderCtx = ctx || canvas.getContext('2d', { alpha: false, willReadFrequently: true });
-
-    for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
-      if (signal?.aborted) {
-        throw new Error('ABORTED');
-      }
-      if (vError) {
-        throw vError;
-      }
-
-      const elapsedSec = frameIdx / fps;
-      drawFrameAtTime(elapsedSec);
-
-      const timestampUs = frameIdx * frameDurationUs;
-      // Đọc đệm pixel RGBA chuẩn trên CPU để tránh lỗi "Unexpected frame format" từ GPU texture
-      const rgbaBytes = renderCtx.getImageData(0, 0, W, H).data;
-      const frame = new VideoFrame(rgbaBytes, {
-        format: 'RGBA',
-        codedWidth: W,
-        codedHeight: H,
-        timestamp: timestampUs,
-        duration: frameDurationUs
-      });
-
-      const isKeyFrame = frameIdx % (fps * 2) === 0;
-      videoEncoder.encode(frame, { keyFrame: isKeyFrame });
-      frame.close();
-
-      if (videoEncoder.encodeQueueSize > 8) {
-        await new Promise((r) => setTimeout(r, 4));
-      } else if (frameIdx % 4 === 0) {
-        await new Promise((r) => setTimeout(r, 0));
-      }
-
-      if (frameIdx % 3 === 0 || frameIdx === totalFrames - 1) {
-        const pct = Math.min(97, 8 + Math.round(((frameIdx + 1) / totalFrames) * 89));
-        onProgress?.(pct);
-      }
-    }
-
-    await videoEncoder.flush();
-    if (vError) throw vError;
-    videoEncoder.close();
-    videoEncoder = null;
-
-    const mp4Bytes = muxer.finalize();
-    onProgress?.(100);
-    return new Blob([mp4Bytes], { type: 'video/mp4' });
-  } catch (err) {
-    if (videoEncoder) {
-      try {
-        videoEncoder.close();
-      } catch {}
-    }
-    if (err?.message === 'ABORTED') throw err;
-    console.warn('WebCodecs MP4 chuyển sang MediaRecorder dự phòng:', err);
-    return null;
-  }
-}
-
-/**
- * Luồng dự phòng bằng MediaRecorder (ưu tiên video/mp4 nếu trình duyệt hỗ trợ)
- */
-async function exportFallbackMediaRecorder({
-  canvas,
-  drawFrameAtTime,
-  audioUrl,
-  totalDurationSecFallback,
-  onProgress,
-  signal
-}) {
-  if (typeof MediaRecorder === 'undefined') {
-    throw new Error(
-      'Trình duyệt của thầy chưa hỗ trợ xuất video. Hãy dùng Chrome hoặc Edge phiên bản mới nhất.'
-    );
-  }
-
-  let audioCtx = null;
-  let audioEl = null;
-  const mixedStream = canvas.captureStream(25);
-
-  if (audioUrl) {
-    try {
-      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      audioEl = new Audio();
-      audioEl.crossOrigin = 'anonymous';
-      audioEl.src = audioUrl;
-      await new Promise((resolve, reject) => {
-        audioEl.onloadedmetadata = () => resolve();
-        audioEl.onerror = () => reject(new Error('Không nạp được âm thanh để ghép video.'));
-      });
-      const source = audioCtx.createMediaElementSource(audioEl);
-      const dest = audioCtx.createMediaStreamDestination();
-      source.connect(dest);
-      source.connect(audioCtx.destination);
-      dest.stream.getAudioTracks().forEach((tr) => mixedStream.addTrack(tr));
-    } catch {
-      audioEl = null;
-    }
-  }
-
-  const mimeCandidates = [
-    'video/mp4;codecs=avc1,mp4a.40.2',
-    'video/mp4',
-    'video/webm;codecs=vp9,opus',
-    'video/webm'
-  ];
-  const selectedMime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
-
-  const recorder = selectedMime
-    ? new MediaRecorder(mixedStream, { mimeType: selectedMime, videoBitsPerSecond: 3_000_000 })
-    : new MediaRecorder(mixedStream);
-
-  const chunks = [];
-  recorder.ondataavailable = (e) => {
-    if (e.data && e.data.size > 0) chunks.push(e.data);
-  };
-
-  const totalDurationSec =
-    audioEl && Number.isFinite(audioEl.duration) && audioEl.duration > 0
-      ? audioEl.duration
-      : totalDurationSecFallback;
-
-  return new Promise((resolve, reject) => {
-    let rafId = null;
-    const startTimeMs = performance.now();
-    let stopped = false;
-
-    const cleanup = () => {
-      if (rafId) cancelAnimationFrame(rafId);
-      if (audioEl) {
-        audioEl.pause();
-        audioEl.src = '';
-      }
-      if (audioCtx && audioCtx.state !== 'closed') {
-        audioCtx.close().catch(() => {});
-      }
-    };
-
-    if (signal) {
-      signal.addEventListener(
-        'abort',
-        () => {
-          stopped = true;
-          if (recorder.state !== 'inactive') recorder.stop();
-          cleanup();
-          reject(new Error('ABORTED'));
-        },
-        { once: true }
+    // Ô 2: HÌNH VẼ MINH HỌA (giữ nguyên góc zoom, pan, lưới, nhãn như trên web)
+    if (layout.canvas) {
+      drawGeometryScene(
+        ctx,
+        layout.canvas,
+        lesson.geometry,
+        mode,
+        drawStepIdx,
+        solveStepIdx,
+        activeStepConfig,
+        drawProgress,
+        canvasOptions
       );
     }
 
-    recorder.onstop = () => {
-      cleanup();
-      if (stopped) return;
-      const outType = selectedMime.includes('mp4') ? 'video/mp4' : selectedMime || 'video/mp4';
-      resolve(new Blob(chunks, { type: outType }));
-    };
+    // Ô 3: GIẢ THIẾT - KẾT LUẬN
+    if (layout.gtkl) {
+      const { x: gx, y: gy, w: gw, h: gh } = layout.gtkl;
+      ctx.save();
+      drawRoundedRect(ctx, gx, gy, gw, gh, 12);
+      ctx.fillStyle = '#0f172a';
+      ctx.fill();
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
 
-    recorder.start(200);
-    if (audioEl) audioEl.play().catch(() => {});
+      const halfW = gw / 2;
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(gx + halfW, gy + 8);
+      ctx.lineTo(gx + halfW, gy + gh - 8);
+      ctx.stroke();
 
-    const tick = () => {
-      if (stopped) return;
-      const elapsedSec = audioEl
-        ? audioEl.currentTime
-        : (performance.now() - startTimeMs) / 1000;
+      ctx.fillStyle = '#6ee7b7';
+      ctx.font = 'bold 12px "Segoe UI", Arial, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText('GIẢ THIẾT (GT)', gx + 12, gy + 10);
 
-      drawFrameAtTime(elapsedSec);
-      const pct = Math.min(99, Math.round((elapsedSec / Math.max(0.5, totalDurationSec)) * 100));
-      onProgress?.(pct);
+      ctx.fillStyle = '#fcd34d';
+      ctx.fillText('KẾT LUẬN (KL)', gx + halfW + 12, gy + 10);
 
-      const isDone = audioEl
-        ? audioEl.ended || elapsedSec >= totalDurationSec + 0.15
-        : elapsedSec >= totalDurationSec;
-
-      if (isDone) {
-        onProgress?.(100);
-        if (recorder.state !== 'inactive') recorder.stop();
-        return;
+      if (preRendered.gtImg) {
+        ctx.drawImage(preRendered.gtImg, gx + 12, gy + 30);
       }
+      if (preRendered.klImg) {
+        ctx.drawImage(preRendered.klImg, gx + halfW + 12, gy + 30);
+      }
+      ctx.restore();
+    }
 
-      rafId = requestAnimationFrame(tick);
-    };
+    // Ô 4: LỜI GIẢI CHI TIẾT
+    if (layout.solution) {
+      const { x: sx, y: sy, w: sw, h: sh } = layout.solution;
+      ctx.save();
+      drawRoundedRect(ctx, sx, sy, sw, sh, 12);
+      ctx.fillStyle = '#0f172a';
+      ctx.fill();
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
 
-    rafId = requestAnimationFrame(tick);
-  });
+      ctx.fillStyle = '#34d399';
+      ctx.font = 'bold 12px "Segoe UI", Arial, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText('LỜI GIẢI CHI TIẾT', sx + 14, sy + 10);
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(sx + 8, sy + 30, sw - 16, sh - 36);
+      ctx.clip();
+
+      const visibleSolCount = showAllSolution
+        ? solutionSteps.length
+        : mode === 'solve'
+          ? solveStepIdx + 1
+          : 0;
+
+      if (visibleSolCount === 0) {
+        ctx.fillStyle = '#64748b';
+        ctx.font = 'italic 13px "Segoe UI", Arial, sans-serif';
+        ctx.fillText('Đang dựng hình minh họa... Lời giải sẽ hiển thị ngay sau khi dựng xong.', sx + 14, sy + 42);
+      } else {
+        const lineHeightPx = Math.max(46, Math.round((preRendered.solFont || 15) * 3.1));
+        const availSolH = sh - 42;
+        const maxFit = Math.max(1, Math.floor(availSolH / lineHeightPx));
+        const focusEndIdx = showAllSolution
+          ? mode === 'solve'
+            ? solveStepIdx + 1
+            : 1
+          : visibleSolCount;
+        const startIdx = Math.max(0, focusEndIdx - maxFit);
+
+        let curY = sy + 34;
+        for (let i = startIdx; i < visibleSolCount; i++) {
+          const isCurrent = mode === 'solve' && i === solveStepIdx;
+          const itemH = lineHeightPx - 4;
+          if (curY + itemH > sy + sh - 4) break;
+
+          if (isCurrent) {
+            drawRoundedRect(ctx, sx + 10, curY, sw - 20, itemH, 8);
+            ctx.fillStyle = 'rgba(16, 185, 129, 0.18)';
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(52, 211, 153, 0.65)';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          }
+
+          const stepImgObj = preRendered.solStepImages[i];
+          const chosenImg = isCurrent ? stepImgObj?.imgActive : stepImgObj?.imgNormal;
+          if (chosenImg) {
+            ctx.drawImage(chosenImg, sx + 16, curY + 4);
+          } else {
+            ctx.fillStyle = isCurrent ? '#ecfdf5' : '#e2e8f0';
+            ctx.font = `${preRendered.solFont || 15}px "Times New Roman", serif`;
+            ctx.fillText(solutionSteps[i]?.lineText || '', sx + 16, curY + 8);
+          }
+
+          curY += lineHeightPx;
+        }
+      }
+      ctx.restore();
+      ctx.restore();
+    }
+
+    // Thanh tiến trình dưới cùng
+    const footerY = H - footerH;
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, footerY, W, footerH);
+
+    const progress = totalDurationSec > 0 ? Math.min(1, Math.max(0, elapsedSec / totalDurationSec)) : 0;
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(16, footerY + 10, W - 32, 6);
+    ctx.fillStyle = '#10b981';
+    ctx.fillRect(16, footerY + 10, (W - 32) * progress, 6);
+  };
 }
 
-export async function exportLectureVideo({
+async function decodeAndStretchAudio(audioUrl, playbackRate = 1) {
+  if (!audioUrl) return null;
+  const resp = await fetch(audioUrl);
+  const arrayBuf = await resp.arrayBuffer();
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  const tempCtx = new AudioCtx();
+  const decoded = await tempCtx.decodeAudioData(arrayBuf);
+  await tempCtx.close();
+
+  const rate = Math.max(0.5, Math.min(2.0, Number(playbackRate) || 1));
+  const sampleRate = 48000;
+  const channels = Math.min(2, Math.max(1, decoded.numberOfChannels || 1));
+  const outLength = Math.max(1, Math.ceil((decoded.duration / rate) * sampleRate));
+
+  const offlineCtx = new OfflineAudioContext(channels, outLength, sampleRate);
+  const src = offlineCtx.createBufferSource();
+  src.buffer = decoded;
+  src.playbackRate.value = rate;
+  src.connect(offlineCtx.destination);
+  src.start(0);
+
+  const rendered = await offlineCtx.startRendering();
+  return rendered;
+}
+
+async function exportFastWebCodecsMp4({
   lesson,
   audioUrl,
+  playbackRate = 1,
+  audioDurationSec = 0,
+  layoutSplits,
+  visiblePanels,
+  maximizedPanel,
+  panelFontSizes,
+  canvasView,
+  showAllSolution = false,
   onProgress,
   signal
 }) {
   const W = 1280;
   const H = 720;
+  const fps = 24;
+  const headerH = 44;
+  const footerH = 26;
+
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
-  const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
-
-  const drawingSteps = lesson?.drawingSteps || [];
-  const solutionSteps = lesson?.solutionSteps || [];
-  const totalSteps = Math.max(1, drawingSteps.length + solutionSteps.length);
-  const totalDurationSecFallback = totalSteps * 2.4;
+  const ctx = canvas.getContext('2d', { alpha: false });
 
   onProgress?.(2);
-  const leftW = 610;
-  const rightW = 614;
-  const preRendered = await preRenderLectureTypography(lesson, leftW, rightW);
-  onProgress?.(5);
+
+  const layout = computePanelLayout({
+    W,
+    H,
+    headerH,
+    footerH,
+    layoutSplits,
+    visiblePanels,
+    maximizedPanel
+  });
+
+  const canvasOptions = {
+    zoom: canvasView?.zoom ?? 1,
+    pan: canvasView?.pan ?? { x: 0, y: 0 },
+    showGrid: canvasView?.showGrid !== false,
+    showLabels: canvasView?.showLabels !== false,
+    labelFontScale: panelFontSizes?.canvasLabel ?? 1
+  };
+
+  // Pre-render toàn bộ công thức KaTeX theo đúng kích thước ô và cỡ chữ hiện tại trên web
+  const preRendered = await preRenderLectureTypography(lesson, layout, panelFontSizes);
+  onProgress?.(8);
+
+  const rate = Math.max(0.5, Math.min(2.0, Number(playbackRate) || 1));
+  const totalSteps = Math.max(
+    1,
+    (lesson.drawingSteps?.length || 0) + (lesson.solutionSteps?.length || 0)
+  );
+
+  let decodedAudio = null;
+  if (audioUrl) {
+    try {
+      decodedAudio = await decodeAndStretchAudio(audioUrl, rate);
+    } catch (e) {
+      console.warn('Không giải mã được âm thanh, tiếp tục xuất video:', e);
+    }
+  }
+
+  // Thời lượng thực tế khớp 100% với trình phát trên web:
+  // - Ưu tiên thời lượng AudioBuffer đã chỉnh tốc độ (decodedAudio.duration)
+  // - Nếu không giải mã được AudioBuffer nhưng web đã biết audioDurationSec -> chia theo rate
+  // - Nếu bài không có âm thanh -> chạy đúng nhịp 2.6s/bước như trình phát web
+  const totalDurationSec = decodedAudio
+    ? decodedAudio.duration
+    : audioUrl && audioDurationSec > 0
+      ? audioDurationSec / rate
+      : (totalSteps * 2.6) / rate;
 
   const drawFrameAtTime = createFrameRenderer({
     ctx,
@@ -1077,37 +1175,186 @@ export async function exportLectureVideo({
     H,
     lesson,
     hasAudio: Boolean(audioUrl),
-    totalDurationSec: totalDurationSecFallback,
-    preRendered
+    totalDurationSec,
+    preRendered,
+    layout,
+    canvasOptions,
+    showAllSolution
   });
 
-  let videoBlob = await exportFastWebCodecsMp4({
-    canvas,
-    ctx,
-    drawFrameAtTime,
+  const sampleRate = decodedAudio ? decodedAudio.sampleRate : 48000;
+  const channels = decodedAudio ? decodedAudio.numberOfChannels : 2;
+  const muxer = new SimpleMp4Muxer({ width: W, height: H, fps, sampleRate, channels });
+
+  // 1. Mã hóa âm thanh AAC cực nhanh (nếu có)
+  if (decodedAudio && typeof window.AudioEncoder !== 'undefined') {
+    const audioEncoder = new window.AudioEncoder({
+      output: (chunk, meta) => muxer.addAudioChunk(chunk, meta),
+      error: (err) => console.error('AudioEncoder error:', err)
+    });
+
+    audioEncoder.configure({
+      codec: 'mp4a.40.2',
+      sampleRate,
+      numberOfChannels: channels,
+      bitrate: 128000
+    });
+
+    const chunkFrames = 1024;
+    const totalSamples = decodedAudio.length;
+    for (let offset = 0; offset < totalSamples; offset += chunkFrames) {
+      if (signal?.aborted) throw new Error('ABORTED');
+      const len = Math.min(chunkFrames, totalSamples - offset);
+      const planarData = new Float32Array(len * channels);
+      for (let ch = 0; ch < channels; ch++) {
+        const chData = decodedAudio.getChannelData(ch);
+        planarData.set(chData.subarray(offset, offset + len), ch * len);
+      }
+
+      const audioData = new window.AudioData({
+        format: 'f32-planar',
+        sampleRate,
+        numberOfFrames: len,
+        numberOfChannels: channels,
+        timestamp: Math.round((offset / sampleRate) * 1_000_000),
+        data: planarData
+      });
+      audioEncoder.encode(audioData);
+      audioData.close();
+    }
+    await audioEncoder.flush();
+    audioEncoder.close();
+  }
+
+  onProgress?.(18);
+
+  // 2. Mã hóa hình ảnh H.264 siêu tốc theo đúng thời lượng totalDurationSec
+  const videoEncoder = new window.VideoEncoder({
+    output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
+    error: (err) => console.error('VideoEncoder error:', err)
+  });
+
+  const codecCandidates = ['avc1.42E01F', 'avc1.4d001f', 'avc1.64001f'];
+  let selectedCodec = 'avc1.42E01F';
+  for (const c of codecCandidates) {
+    try {
+      const support = await window.VideoEncoder.isConfigSupported({
+        codec: c,
+        width: W,
+        height: H,
+        bitrate: 2_800_000,
+        framerate: fps
+      });
+      if (support?.supported) {
+        selectedCodec = c;
+        break;
+      }
+    } catch {
+      // Thử codec tiếp theo
+    }
+  }
+
+  videoEncoder.configure({
+    codec: selectedCodec,
+    width: W,
+    height: H,
+    bitrate: 2_800_000,
+    framerate: fps
+  });
+
+  const totalFrames = Math.max(1, Math.ceil(totalDurationSec * fps));
+  const frameDurationUs = Math.round(1_000_000 / fps);
+
+  for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
+    if (signal?.aborted) {
+      videoEncoder.close();
+      throw new Error('ABORTED');
+    }
+
+    const elapsedSec = Math.min(totalDurationSec, frameIdx / fps);
+    drawFrameAtTime(elapsedSec);
+
+    const frame = new window.VideoFrame(canvas, {
+      timestamp: frameIdx * frameDurationUs,
+      duration: frameDurationUs
+    });
+    const isKeyFrame = frameIdx === 0 || frameIdx % (fps * 2) === 0;
+    videoEncoder.encode(frame, { keyFrame: isKeyFrame });
+    frame.close();
+
+    if (frameIdx % 4 === 0) {
+      const pct = 18 + Math.round((frameIdx / totalFrames) * 78);
+      onProgress?.(Math.min(96, pct));
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+
+  await videoEncoder.flush();
+  videoEncoder.close();
+  onProgress?.(98);
+
+  const mp4Bytes = muxer.finalize();
+  return {
+    blob: new Blob([mp4Bytes], { type: 'video/mp4' }),
+    ext: 'mp4'
+  };
+}
+
+export async function exportLectureVideo({
+  lesson,
+  audioUrl,
+  playbackRate = 1,
+  audioDurationSec = 0,
+  layoutSplits,
+  visiblePanels,
+  maximizedPanel,
+  panelFontSizes,
+  canvasView,
+  showAllSolution = false,
+  onProgress,
+  signal
+}) {
+  if (!lesson) {
+    throw new Error('Chưa có dữ liệu bài giảng để xuất video.');
+  }
+
+  if (typeof window.VideoEncoder === 'undefined' || typeof window.VideoFrame === 'undefined') {
+    throw new Error(
+      'Trình duyệt hiện tại chưa hỗ trợ WebCodecs MP4 tốc độ cao. Vui lòng mở bằng Google Chrome hoặc Microsoft Edge phiên bản mới.'
+    );
+  }
+
+  const result = await exportFastWebCodecsMp4({
+    lesson,
     audioUrl,
-    totalDurationSecFallback,
+    playbackRate,
+    audioDurationSec,
+    layoutSplits,
+    visiblePanels,
+    maximizedPanel,
+    panelFontSizes,
+    canvasView,
+    showAllSolution,
     onProgress,
     signal
   });
 
-  if (!videoBlob) {
-    videoBlob = await exportFallbackMediaRecorder({
-      canvas,
-      drawFrameAtTime,
-      audioUrl,
-      totalDurationSecFallback,
-      onProgress,
-      signal
-    });
-  }
+  if (signal?.aborted) throw new Error('ABORTED');
 
-  const url = URL.createObjectURL(videoBlob);
+  onProgress?.(100);
+  const safeName = (lesson.title || 'bai-giang-hinh-hoc')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/(^-|-$)/g, '');
+
+  const url = URL.createObjectURL(result.blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `${slugifyVietnamese(lesson?.title || 'bai-giang-hinh-hoc')}.mp4`;
+  a.download = `${safeName || 'bai-giang'}.${result.ext}`;
   document.body.appendChild(a);
   a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 8000);
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 15000);
 }

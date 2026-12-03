@@ -954,7 +954,8 @@ export default function GeometryCanvas({
   onHidePanel = null,
   labelFontScale = 1,
   onDecreaseLabelScale = null,
-  onIncreaseLabelScale = null
+  onIncreaseLabelScale = null,
+  viewStateRef = null
 }) {
   const canvasRef = useRef(null);
   const [zoom, setZoom] = useState(1);
@@ -963,6 +964,12 @@ export default function GeometryCanvas({
   const panStartRef = useRef({ x: 0, y: 0, origX: 0, origY: 0 });
   const [showGrid, setShowGrid] = useState(true);
   const [showLabels, setShowLabels] = useState(true);
+
+  useEffect(() => {
+    if (viewStateRef) {
+      viewStateRef.current = { zoom, pan, showGrid, showLabels };
+    }
+  }, [viewStateRef, zoom, pan, showGrid, showLabels]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
