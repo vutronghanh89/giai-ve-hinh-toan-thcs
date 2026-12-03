@@ -403,6 +403,454 @@ function drawVirtualTool(ctx, toolCfg) {
   }
 }
 
+
+/**
+ * Bộ phân tích & vẽ công thức toán học chuẩn trên HTML5 Canvas 2D:
+ * - Dấu căn bậc hai (\sqrt{...} và √...) có nét gạch ngang trên đầu kéo dài phủ trọn biểu thức
+ * - Phân số đứng (\frac{a}{b}, \dfrac{a}{b})
+ * - Lũy thừa & chỉ số dưới (^{...}, ^2, _{...}, _1)
+ * - Ký hiệu toán học LaTeX (\ge, \le, \neq, \Leftrightarrow, \Rightarrow, \cdot, ...)
+ */
+const LATEX_SYMBOLS = {
+  '\\ge': '≥',
+  '\\geq': '≥',
+  '\\le': '≤',
+  '\\leq': '≤',
+  '\\neq': '≠',
+  '\\approx': '≈',
+  '\\Leftrightarrow': '⇔',
+  '\\iff': '⇔',
+  '\\Rightarrow': '⇒',
+  '\\implies': '⇒',
+  '\\rightarrow': '→',
+  '\\to': '→',
+  '\\leftarrow': '←',
+  '\\cdot': '·',
+  '\\times': '×',
+  '\\div': '÷',
+  '\\pm': '±',
+  '\\mp': '∓',
+  '\\infty': '∞',
+  '\\Delta': 'Δ',
+  '\\alpha': 'α',
+  '\\beta': 'β',
+  '\\gamma': 'γ',
+  '\\pi': 'π',
+  '\\theta': 'θ',
+  '\\varphi': 'φ',
+  '\\in': '∈',
+  '\\notin': '∉',
+  '\\subset': '⊂',
+  '\\cup': '∪',
+  '\\cap': '∩',
+  '\\emptyset': '∅',
+  '\\forall': '∀',
+  '\\exists': '∃',
+  '\\left': '',
+  '\\right': '',
+  '\\quad': '  ',
+  '\\,': ' ',
+  '\\;': ' ',
+  '\\ ': ' '
+};
+
+function readBracedGroup(str, startIdx) {
+  if (str[startIdx] !== '{') return null;
+  let depth = 0;
+  for (let i = startIdx; i < str.length; i++) {
+    if (str[i] === '{') depth++;
+    else if (str[i] === '}') {
+      depth--;
+      if (depth === 0) {
+        return { content: str.slice(startIdx + 1, i), nextIdx: i + 1 };
+      }
+    }
+  }
+  return { content: str.slice(startIdx + 1), nextIdx: str.length };
+}
+
+function readParenGroup(str, startIdx) {
+  if (str[startIdx] !== '(') return null;
+  let depth = 0;
+  for (let i = startIdx; i < str.length; i++) {
+    if (str[i] === '(') depth++;
+    else if (str[i] === ')') {
+      depth--;
+      if (depth === 0) {
+        return { content: str.slice(startIdx + 1, i), nextIdx: i + 1 };
+      }
+    }
+  }
+  return { content: str.slice(startIdx + 1), nextIdx: str.length };
+}
+
+function parseMathTokens(rawInput) {
+  if (rawInput === null || rawInput === undefined) return [];
+  let s = String(rawInput).replace(/\$/g, '');
+  // Thay thế các lệnh ký hiệu trước
+  for (const [cmd, sym] of Object.entries(LATEX_SYMBOLS)) {
+    const escaped = cmd.replace(/\\/g, '\\\\');
+    s = s.replace(new RegExp(escaped + '(?![a-zA-Z])', 'g'), sym);
+  }
+
+  const nodes = [];
+  let i = 0;
+  let textBuf = '';
+
+  const flushText = () => {
+    if (textBuf) {
+      nodes.push({ type: 'text', value: textBuf });
+      textBuf = '';
+    }
+  };
+
+  while (i < s.length) {
+    // 1. Căn thức LaTeX: \sqrt{...} hoặc \sqrt[n]{...}
+    if (s.startsWith('\\sqrt', i) && !/[a-zA-Z]/.test(s[i + 5] || '')) {
+      flushText();
+      let idx = i + 5;
+      let rootIdx = null;
+      if (s[idx] === '[') {
+        const closeB = s.indexOf(']', idx + 1);
+        if (closeB !== -1) {
+          rootIdx = s.slice(idx + 1, closeB);
+          idx = closeB + 1;
+        }
+      }
+      while (s[idx] === ' ') idx++;
+      const grp = readBracedGroup(s, idx);
+      if (grp) {
+        nodes.push({
+          type: 'sqrt',
+          index: rootIdx ? parseMathTokens(rootIdx) : null,
+          body: parseMathTokens(grp.content)
+        });
+        i = grp.nextIdx;
+        continue;
+      }
+    }
+
+    // 2. Ký tự Unicode √(...) hoặc √2, √x -> tự động dựng nét ngang kéo dài chuẩn toán học
+    if (s[i] === '√') {
+      flushText();
+      let idx = i + 1;
+      if (s[idx] === '(') {
+        const pGrp = readParenGroup(s, idx);
+        if (pGrp) {
+          nodes.push({
+            type: 'sqrt',
+            index: null,
+            body: parseMathTokens(pGrp.content)
+          });
+          i = pGrp.nextIdx;
+          continue;
+        }
+      } else {
+        const m = s.slice(idx).match(/^[0-9a-zA-Z]+/);
+        if (m) {
+          nodes.push({
+            type: 'sqrt',
+            index: null,
+            body: parseMathTokens(m[0])
+          });
+          i = idx + m[0].length;
+          continue;
+        }
+      }
+      textBuf += '√';
+      i += 1;
+      continue;
+    }
+
+    // 3. Phân số LaTeX: \frac{a}{b} hoặc \dfrac{a}{b} hoặc \tfrac{a}{b}
+    const fracMatch = s.slice(i).match(/^\\(d?t?frac)(?![a-zA-Z])/);
+    if (fracMatch) {
+      flushText();
+      let idx = i + fracMatch[0].length;
+      while (s[idx] === ' ') idx++;
+      const numGrp = readBracedGroup(s, idx);
+      if (numGrp) {
+        let idx2 = numGrp.nextIdx;
+        while (s[idx2] === ' ') idx2++;
+        const denGrp = readBracedGroup(s, idx2);
+        if (denGrp) {
+          nodes.push({
+            type: 'frac',
+            num: parseMathTokens(numGrp.content),
+            den: parseMathTokens(denGrp.content)
+          });
+          i = denGrp.nextIdx;
+          continue;
+        }
+      }
+    }
+
+    // 4. Lũy thừa (^) hoặc chỉ số dưới (_)
+    if (s[i] === '^' || s[i] === '_') {
+      const kind = s[i] === '^' ? 'sup' : 'sub';
+      let idx = i + 1;
+      let scriptContent = null;
+      if (s[idx] === '{') {
+        const grp = readBracedGroup(s, idx);
+        if (grp) {
+          scriptContent = grp.content;
+          idx = grp.nextIdx;
+        }
+      } else if (idx < s.length && /[0-9a-zA-Z+\-′']/.test(s[idx])) {
+        scriptContent = s[idx];
+        idx += 1;
+      }
+      if (scriptContent !== null) {
+        flushText();
+        nodes.push({
+          type: kind,
+          body: parseMathTokens(scriptContent)
+        });
+        i = idx;
+        continue;
+      }
+    }
+
+    // Bỏ dấu ngoặc nhọn dư thừa nếu có
+    if (s[i] === '{' || s[i] === '}') {
+      i += 1;
+      continue;
+    }
+
+    textBuf += s[i];
+    i += 1;
+  }
+
+  flushText();
+  return nodes;
+}
+
+function measureMathNodes(ctx, nodes, fontSize, fontWeight, fontFamily) {
+  let totalW = 0;
+  let maxAbove = fontSize * 0.56;
+  let maxBelow = fontSize * 0.56;
+
+  for (const node of nodes) {
+    if (node.type === 'text') {
+      ctx.font = `${fontWeight} ${fontSize.toFixed(1)}px ${fontFamily}`;
+      const w = ctx.measureText(node.value).width;
+      node._w = w;
+      node._above = fontSize * 0.54;
+      node._below = fontSize * 0.54;
+      totalW += w;
+      if (node._above > maxAbove) maxAbove = node._above;
+      if (node._below > maxBelow) maxBelow = node._below;
+    } else if (node.type === 'sqrt') {
+      const inner = measureMathNodes(ctx, node.body, fontSize, fontWeight, fontFamily);
+      const hookW = Math.max(8.5, fontSize * 0.64);
+      const padRight = 2.5;
+      const topPad = Math.max(3.2, fontSize * 0.24);
+      const botPad = 1.5;
+      let idxW = 0;
+      if (node.index) {
+        const idxM = measureMathNodes(ctx, node.index, Math.max(8, fontSize * 0.62), fontWeight, fontFamily);
+        node._idxM = idxM;
+        idxW = Math.max(0, idxM.width - hookW * 0.35);
+      }
+      node._inner = inner;
+      node._hookW = hookW;
+      node._idxW = idxW;
+      node._w = idxW + hookW + inner.width + padRight;
+      node._above = inner.above + topPad;
+      node._below = inner.below + botPad;
+      totalW += node._w;
+      if (node._above > maxAbove) maxAbove = node._above;
+      if (node._below > maxBelow) maxBelow = node._below;
+    } else if (node.type === 'frac') {
+      const subSize = Math.max(9.0, fontSize * 0.80);
+      const numM = measureMathNodes(ctx, node.num, subSize, fontWeight, fontFamily);
+      const denM = measureMathNodes(ctx, node.den, subSize, fontWeight, fontFamily);
+      const fracW = Math.max(numM.width, denM.width) + 7;
+      const gap = 2.5;
+      node._subSize = subSize;
+      node._numM = numM;
+      node._denM = denM;
+      node._w = fracW;
+      node._above = numM.above + numM.below + gap;
+      node._below = denM.above + denM.below + gap;
+      totalW += fracW;
+      if (node._above > maxAbove) maxAbove = node._above;
+      if (node._below > maxBelow) maxBelow = node._below;
+    } else if (node.type === 'sup' || node.type === 'sub') {
+      const scrSize = Math.max(8.5, fontSize * 0.72);
+      const scrM = measureMathNodes(ctx, node.body, scrSize, fontWeight, fontFamily);
+      node._scrSize = scrSize;
+      node._scrM = scrM;
+      node._w = scrM.width + 1;
+      if (node.type === 'sup') {
+        node._above = fontSize * 0.42 + scrM.above + scrM.below * 0.4;
+        node._below = fontSize * 0.3;
+      } else {
+        node._above = fontSize * 0.3;
+        node._below = fontSize * 0.42 + scrM.below + scrM.above * 0.4;
+      }
+      totalW += node._w;
+      if (node._above > maxAbove) maxAbove = node._above;
+      if (node._below > maxBelow) maxBelow = node._below;
+    }
+  }
+
+  return {
+    width: totalW,
+    above: maxAbove,
+    below: maxBelow,
+    height: maxAbove + maxBelow
+  };
+}
+
+function renderMathNodes(ctx, nodes, startX, axisY, fontSize, fontWeight, fontFamily, color) {
+  let curX = startX;
+
+  for (const node of nodes) {
+    if (node.type === 'text') {
+      ctx.font = `${fontWeight} ${fontSize.toFixed(1)}px ${fontFamily}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = color;
+      ctx.fillText(node.value, curX, axisY);
+      curX += node._w;
+    } else if (node.type === 'sqrt') {
+      const inner = node._inner;
+      const hookW = node._hookW;
+      const idxW = node._idxW || 0;
+      const topY = axisY - node._above + 1.2;
+      const botY = axisY + node._below - 1.2;
+      const hookStartX = curX + idxW;
+      const barStartX = hookStartX + hookW;
+      const barEndX = curX + node._w - 1.0;
+
+      if (node.index && node._idxM) {
+        const idxSize = Math.max(8, fontSize * 0.62);
+        renderMathNodes(
+          ctx,
+          node.index,
+          curX,
+          topY + node._idxM.above * 0.9,
+          idxSize,
+          fontWeight,
+          fontFamily,
+          color
+        );
+      }
+
+      // Vẽ dấu móc căn + nét gạch ngang kéo dài liền mạch phủ trọn biểu thức
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(1.25, fontSize * 0.095);
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(hookStartX + 0.8, axisY + (botY - axisY) * 0.12);
+      ctx.lineTo(hookStartX + hookW * 0.34, axisY - (axisY - topY) * 0.04);
+      ctx.lineTo(hookStartX + hookW * 0.62, botY);
+      ctx.lineTo(barStartX - 0.5, topY);
+      ctx.lineTo(barEndX, topY);
+      ctx.stroke();
+      ctx.restore();
+
+      renderMathNodes(
+        ctx,
+        node.body,
+        barStartX + 1.0,
+        axisY,
+        fontSize,
+        fontWeight,
+        fontFamily,
+        color
+      );
+      curX += node._w;
+    } else if (node.type === 'frac') {
+      const subSize = node._subSize;
+      const numM = node._numM;
+      const denM = node._denM;
+      const fracW = node._w;
+
+      const numX = curX + (fracW - numM.width) / 2;
+      const numAxisY = axisY - 2.5 - numM.below;
+      renderMathNodes(ctx, node.num, numX, numAxisY, subSize, fontWeight, fontFamily, color);
+
+      // Gạch ngang phân số
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(1.15, fontSize * 0.085);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(curX + 2, axisY);
+      ctx.lineTo(curX + fracW - 2, axisY);
+      ctx.stroke();
+      ctx.restore();
+
+      const denX = curX + (fracW - denM.width) / 2;
+      const denAxisY = axisY + 2.5 + denM.above;
+      renderMathNodes(ctx, node.den, denX, denAxisY, subSize, fontWeight, fontFamily, color);
+
+      curX += fracW;
+    } else if (node.type === 'sup') {
+      const scrAxisY = axisY - fontSize * 0.38;
+      renderMathNodes(
+        ctx,
+        node.body,
+        curX + 0.5,
+        scrAxisY,
+        node._scrSize,
+        fontWeight,
+        fontFamily,
+        color
+      );
+      curX += node._w;
+    } else if (node.type === 'sub') {
+      const scrAxisY = axisY + fontSize * 0.36;
+      renderMathNodes(
+        ctx,
+        node.body,
+        curX + 0.5,
+        scrAxisY,
+        node._scrSize,
+        fontWeight,
+        fontFamily,
+        color
+      );
+      curX += node._w;
+    }
+  }
+}
+
+function measureMathRichText(ctx, text, fontSize, fontWeight = '500', fontFamily = 'Inter, system-ui, -apple-system, sans-serif') {
+  const nodes = parseMathTokens(text);
+  const metrics = measureMathNodes(ctx, nodes, fontSize, fontWeight, fontFamily);
+  return { nodes, ...metrics };
+}
+
+function drawMathRichText(
+  ctx,
+  text,
+  x,
+  y,
+  {
+    fontSize = 13.5,
+    fontWeight = '500',
+    fontFamily = 'Inter, system-ui, -apple-system, sans-serif',
+    color = '#e2e8f0',
+    align = 'center',
+    premeasured = null
+  } = {}
+) {
+  const m = premeasured || measureMathRichText(ctx, text, fontSize, fontWeight, fontFamily);
+  let startX = x;
+  if (align === 'center') startX = x - m.width / 2;
+  else if (align === 'right') startX = x - m.width;
+
+  // Căn giữa thị giác theo tổng hộp chữ (above / below)
+  const axisY = y + (m.above - m.below) * 0.5;
+  renderMathNodes(ctx, m.nodes, startX, axisY, fontSize, fontWeight, fontFamily, color);
+  return m;
+}
+
 export function computeGeometryBounds(geometry, includeLabels = true) {
   const points = Array.isArray(geometry?.points) ? geometry.points : [];
   const segments = Array.isArray(geometry?.segments) ? geometry.segments : [];
@@ -432,9 +880,11 @@ export function computeGeometryBounds(geometry, includeLabels = true) {
       const hasCustomDy = pt.dy !== undefined && pt.dy !== null;
       const lx = pt.x + (Number(pt.dx) || 0);
       const ly = pt.y + (hasCustomDy ? Number(pt.dy) : -14);
-      const halfW = pt.isText ? Math.min(190, String(pt.label).length * 4.5 + 14) : 16;
-      includeXY(lx - halfW, ly, 10);
-      includeXY(lx + halfW, ly, 10);
+      const cleanLen = String(pt.label).replace(/\\[a-zA-Z]+|\$|\{|\}/g, '').length;
+      const halfW = pt.isText ? Math.min(190, cleanLen * 4.6 + 16) : 16;
+      const halfH = pt.isText && /\\(d?t?frac|sqrt)|√/.test(String(pt.label)) ? 18 : 10;
+      includeXY(lx - halfW, ly - halfH, 4);
+      includeXY(lx + halfW, ly + halfH, 4);
     }
   });
 
@@ -942,13 +1392,11 @@ export function renderGeometryScene(
       if (pt.isText || pt.noOutline) {
         const fSize = (Number(pt.fontSize) || 13.5) * labelFontScale;
         const fWeight = pt.fontWeight || (isHl ? '600' : '500');
-        ctx.font = `${fWeight} ${fSize.toFixed(1)}px Inter, system-ui, -apple-system, sans-serif`;
-        ctx.textAlign = pt.align || 'center';
-        ctx.textBaseline = 'middle';
+        const fFamily = 'Inter, system-ui, -apple-system, sans-serif';
+        const measured = measureMathRichText(ctx, pt.label, fSize, fWeight, fFamily);
         if (pt.bgPill) {
-          const metrics = ctx.measureText(pt.label);
-          const pillW = metrics.width + 18;
-          const pillH = fSize + 10;
+          const pillW = measured.width + 20;
+          const pillH = Math.max(fSize + 10, measured.height + 10);
           ctx.fillStyle = isHl ? 'rgba(16, 185, 129, 0.16)' : 'rgba(15, 23, 42, 0.78)';
           ctx.strokeStyle = isHl ? 'rgba(52, 211, 153, 0.55)' : 'rgba(71, 85, 105, 0.55)';
           ctx.lineWidth = 1;
@@ -957,10 +1405,17 @@ export function renderGeometryScene(
           ctx.fill();
           ctx.stroke();
         }
-        ctx.fillStyle = isHl
+        const textColor = isHl
           ? COLOR_MAP.emerald
           : COLOR_MAP[pt.color] || pt.color || '#e2e8f0';
-        ctx.fillText(pt.label, lx, ly);
+        drawMathRichText(ctx, pt.label, lx, ly, {
+          fontSize: fSize,
+          fontWeight: fWeight,
+          fontFamily: fFamily,
+          color: textColor,
+          align: pt.align || 'center',
+          premeasured: measured
+        });
       } else {
         ctx.font = `700 ${(17.5 * labelFontScale).toFixed(1)}px Inter, system-ui, sans-serif`;
         ctx.textAlign = 'center';
@@ -1032,23 +1487,28 @@ export function renderGeometryScene(
     const drawCellText = (text, cx, cy, maxW, isHeader, isCellHl, customColor) => {
       if (text === null || text === undefined || text === '') return;
       const str = String(text);
-      const baseFont = (isHeader ? 12.8 : 13.0) * labelFontScale;
+      let baseFont = (isHeader ? 12.8 : 13.0) * labelFontScale;
       const weight = isHeader ? '600' : isCellHl ? '600' : '500';
-      ctx.font = `${weight} ${baseFont.toFixed(1)}px Inter, system-ui, -apple-system, sans-serif`;
+      const fFamily = 'Inter, system-ui, -apple-system, sans-serif';
       const avail = Math.max(24, maxW - 12);
-      const measured = ctx.measureText(str).width;
-      if (measured > avail) {
-        const shrunk = Math.max(9.5, baseFont * (avail / measured));
-        ctx.font = `${weight} ${shrunk.toFixed(1)}px Inter, system-ui, -apple-system, sans-serif`;
+      let measured = measureMathRichText(ctx, str, baseFont, weight, fFamily);
+      if (measured.width > avail) {
+        baseFont = Math.max(9.5, baseFont * (avail / measured.width));
+        measured = measureMathRichText(ctx, str, baseFont, weight, fFamily);
       }
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = isCellHl
+      const fillColor = isCellHl
         ? '#34d399'
         : isHeader
         ? '#7dd3fc'
         : COLOR_MAP[customColor] || customColor || '#f1f5f9';
-      ctx.fillText(str, cx, cy);
+      drawMathRichText(ctx, str, cx, cy, {
+        fontSize: baseFont,
+        fontWeight: weight,
+        fontFamily: fFamily,
+        color: fillColor,
+        align: 'center',
+        premeasured: measured
+      });
     };
 
     let curY = ty;
