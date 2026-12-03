@@ -402,10 +402,13 @@ export class SimpleMp4Muxer {
 
     const realVideoOffsets = [];
     const mdatPayloads = [];
+    let mdatBodySize = 0;
+
     for (const v of this.videoSamples) {
       realVideoOffsets.push(currentOffset);
       mdatPayloads.push(v.data);
       currentOffset += v.data.byteLength;
+      mdatBodySize += v.data.byteLength;
     }
 
     const realAudioOffsets = [];
@@ -413,12 +416,21 @@ export class SimpleMp4Muxer {
       realAudioOffsets.push(currentOffset);
       mdatPayloads.push(a.data);
       currentOffset += a.data.byteLength;
+      mdatBodySize += a.data.byteLength;
     }
 
     const finalMoov = buildMoov(realVideoOffsets, realAudioOffsets);
-    const mdatBody = concatUint8Arrays(mdatPayloads);
-    const mdat = concatUint8Arrays([u32(8 + mdatBody.byteLength), fourCC('mdat'), mdatBody]);
 
-    return concatUint8Arrays([ftyp, finalMoov, mdat]);
+    return new Blob(
+      [ftyp, finalMoov, u32(8 + mdatBodySize), fourCC('mdat'), ...mdatPayloads],
+      { type: 'video/mp4' }
+    );
+  }
+
+  clear() {
+    this.videoSamples.length = 0;
+    this.audioSamples.length = 0;
+    this.avcC = null;
+    this.audioSpecificConfig = null;
   }
 }
